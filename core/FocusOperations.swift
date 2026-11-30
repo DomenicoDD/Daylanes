@@ -38,12 +38,36 @@ enum FocusOperations {
         EngineOperation(name: "set_chrome_profile_client", summary: "Set the fallback client for future Chrome activity in a profile.",
                         effect: .config) { params, db, _ in
             let p = Params(params)
-            try Focus.setChromeProfileClient(db, profileID: try p.required("profile_id"), client: try p.string("client"))
+            try Focus.setChromeProfileClient(db, profileID: try p.required("profile_id"), client: try p.string("client").flatMap { $0.isEmpty ? nil : $0 })
+            return try Focus.config(db)
+        },
+        EngineOperation(name: "set_slack_workspace_client", summary: "Set the fallback client for future Slack activity in a workspace.",
+                        effect: .config) { params, db, _ in
+            let p = Params(params)
+            try Focus.setSlackWorkspaceClient(db, id: try p.string("id"), workspace: try p.string("workspace"),
+                                              desktopName: try p.string("desktop_name"),
+                                              client: try p.string("client").flatMap { $0.isEmpty ? nil : $0 })
             return try Focus.config(db)
         },
         EngineOperation(name: "set_tracking_enabled", summary: "Turn foreground app tracking on or off.", effect: .config) { params, db, _ in
             try Store.setSetting(db, "focus_enabled", try Params(params).bool("enabled") ? "1" : "0")
             return try Focus.config(db)
+        },
+        EngineOperation(name: "set_activity_details", summary: "Keep window titles and page addresses with recorded time, or delete them.",
+                        effect: .config) { params, db, _ in
+            try Focus.setKeepDetails(db, try Params(params).bool("enabled"))
+            return try Focus.config(db)
+        },
+        EngineOperation(name: "delete_activity_details", summary: "Delete kept window titles and page addresses.",
+                        effect: .guarded) { params, db, _ in
+            let p = Params(params)
+            var since: Int?, until: Int?
+            if p.has("start") || p.has("end") {
+                let range = try EntryStore.dayRange(db, start: try p.string("start"), end: try p.string("end"), period: "week")
+                (since, until) = (range.since, range.until)
+            }
+            let deleted = try Focus.deleteDetails(db, all: try p.bool("all"), blocks: try p.strings("ids"), since: since, until: until)
+            return .object([("deleted", .int(Int64(deleted)))])
         },
         EngineOperation(name: "save_rule", summary: "Assign or ignore future app, window, domain or URL activity.",
                         effect: .config) { params, db, _ in
@@ -98,6 +122,16 @@ enum FocusOperations {
             try db.execute("DELETE FROM focus_rules WHERE id = ?", [try Params(params).required("id")])
             return try Focus.config(db)
         },
+        EngineOperation(name: "delete_tracking_rule", summary: "Delete a saved tracking rule by ID and return it.",
+                        effect: .guarded) { params, db, _ in
+            let id = try Params(params).required("id")
+            if id.hasPrefix("auto:") {
+                throw EngineError.invalid("Automatic name rules can't be deleted. Turn them off for the project instead.")
+            }
+            let deleted = try rule(db, id: id)
+            try db.execute("DELETE FROM focus_rules WHERE id = ?", [id])
+            return .object([("deleted", deleted)])
+        },
         EngineOperation(name: "set_auto_rules", summary: "Turn a project's automatic name rules on or off.",
                         effect: .config) { params, db, _ in
             let p = Params(params)
@@ -107,12 +141,22 @@ enum FocusOperations {
         EngineOperation(name: "classify_activity", summary: "Assign, ignore or unassign recorded blocks.",
                         effect: .reversible) { params, db, _ in
             let p = Params(params)
-            let ids = [try p.required("id")] + (try p.strings("additional_ids") ?? [])
+            // "ids" is the MCP form; "id" with "additional_ids" is what the app and CLI send.
+            let ids = try p.strings("ids") ?? ([try p.required("id")] + (try p.strings("additional_ids") ?? []))
+            guard !ids.isEmpty, ids.count <= 1000 else { throw EngineError.invalid("Give between 1 and 1,000 block IDs") }
             let project = try p.string("project"), ignore = try p.bool("ignore")
             for id in ids {
                 try Focus.classify(db, id: id, project: project, ignored: ignore)
             }
             return .null
+        },
+        EngineOperation(name: "unassigned_activity", summary: "Recorded app time with no project, grouped by app.",
+                        effect: .read) { params, db, _ in
+            let p = Params(params)
+            let range = try EntryStore.dayRange(db, start: try p.string("start"), end: try p.string("end"),
+                                                period: try p.string("period") ?? "week")
+            return try Focus.unassignedActivity(db, since: range.since, until: range.until,
+                                                bounds: (range.first, range.last), limit: try p.int("limit") ?? 50)
         },
         EngineOperation(name: "get_week", summary: "The Monday-to-Sunday week of recorded blocks and agent runtime.",
                         effect: .read) { params, db, _ in
