@@ -27,6 +27,24 @@ struct FocusObservation {
 struct ActivityDetail: Hashable, Encodable {
     let title: String
     let address: String
+
+    /// What decides that the person moved on: the page in a browser, otherwise the window title without
+    /// the unread counts and markers apps put in front of it ("(3) Inbox", "• Draft").
+    var place: String {
+        if !address.isEmpty { return address }
+        var text = Substring(title)
+        while true {
+            let trimmed = text.drop { $0 == " " || $0 == "•" || $0 == "*" }
+            if trimmed.first == "(", let close = trimmed.firstIndex(of: ")"),
+               trimmed[trimmed.index(after: trimmed.startIndex)..<close].allSatisfy(\.isNumber) {
+                text = trimmed[trimmed.index(after: close)...]
+            } else {
+                text = trimmed
+                break
+            }
+        }
+        return String(text)
+    }
 }
 
 struct FocusBlock: Encodable, Identifiable {
@@ -97,8 +115,10 @@ struct FocusSession {
             accrue(app: app, observation: last, from: last.at, to: inputContinued ? next.at : min(next.at, idleAt))
         }
 
+        // With titles kept, a new window title or page starts a new block, so each part can go to its own project.
+        let movedOn = next.detail != nil && last.detail != nil && next.detail?.place != last.detail?.place
         if next.app != last.app || next.match != last.match || next.github != last.github || next.client != last.client
-            || next.at >= idleAt && !inputContinued {
+            || movedOn || next.at >= idleAt && !inputContinued {
             completed += finish()
         }
         if let app = next.app, next.app == last.app, next.idle < Self.idleLimit,

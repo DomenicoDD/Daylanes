@@ -796,7 +796,7 @@ private struct ActivityDetailsSettings: View {
                 }
             ))
             .disabled(saving || !recorder.ready)
-            Text("Saves the titles and sites you spent time on in the ledger, so you or a connected agent can sort time that no rule matched. Addresses keep only the site and path. Turning this off stops saving new ones and keeps what was saved.")
+            Text("Saves the titles and sites you spent time on in the ledger, and starts a new block when they change, so you or a connected agent can sort time that no rule matched. Addresses keep only the site and path. Turning this off stops saving new ones and keeps what was saved.")
                 .font(.callout).foregroundStyle(.secondary)
             Button("Delete saved titles and addresses…") { confirmingDelete = true }
                 .buttonStyle(.link)
