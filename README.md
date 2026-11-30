@@ -56,14 +56,14 @@
     <td width="50%" valign="top">
       <picture>
         <source media="(prefers-color-scheme: dark)" srcset="docs/readme/overview-dark.png">
-        <img src="docs/readme/overview-light.png" alt="Overview: the week's human time, agent runs, expenses and API value">
+        <img src="docs/readme/overview-light.png" alt="Overview: the week's human time, agent runs, expenses and API value" width="100%">
       </picture>
       <br><sub><b>Overview</b> · the week at a glance: hours, agents, spend and API value</sub>
     </td>
     <td width="50%" valign="top">
       <picture>
         <source media="(prefers-color-scheme: dark)" srcset="docs/readme/diary-dark.png">
-        <img src="docs/readme/diary-light.png" alt="Diary: a daily work log your agents write">
+        <img src="docs/readme/diary-light.png" alt="Diary: a daily work log your agents write" width="100%">
       </picture>
       <br><sub><b>Diary</b> · a daily standup your agents write for each project</sub>
     </td>
@@ -72,14 +72,14 @@
     <td width="50%" valign="top">
       <picture>
         <source media="(prefers-color-scheme: dark)" srcset="docs/readme/review-dark.png">
-        <img src="docs/readme/review-light.png" alt="Review: assign unassigned agent runs to a project">
+        <img src="docs/readme/review-light.png" alt="Review: assign unassigned agent runs to a project" width="100%">
       </picture>
       <br><sub><b>Review</b> · send stray agent runs to the right project in one click</sub>
     </td>
     <td width="50%" valign="top">
       <picture>
         <source media="(prefers-color-scheme: dark)" srcset="docs/readme/reports-dark.png">
-        <img src="docs/readme/reports-light.png" alt="Reports: an invoice-ready work report with PDF and CSV export">
+        <img src="docs/readme/reports-light.png" alt="Reports: an invoice-ready work report with PDF and CSV export" width="100%">
       </picture>
       <br><sub><b>Reports</b> · invoice-ready PDF and CSV for any client and period</sub>
     </td>
