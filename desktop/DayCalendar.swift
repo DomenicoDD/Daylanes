@@ -263,6 +263,25 @@ struct DayCalendar: View {
     /// Back-to-back activity for the same project, with gaps up to this long, is drawn as one block.
     static let sessionGap = 2.0 * 60 * 1000
 
+    /// Time on one project, with gaps up to this long, is drawn as one block even when activity that
+    /// needs review or is ignored falls in between. That activity keeps its own grey blocks beside it.
+    static let projectGap = 10.0 * 60 * 1000
+
+    /// Groups time on known projects into one block per stretch of work on that project. Work on another
+    /// project ends the stretch; blocks that need review or are ignored don't.
+    static func projectSessions(_ rows: [FocusRow]) -> [[FocusRow]] {
+        var result: [[FocusRow]] = []
+        for row in rows.sorted(by: { $0.startedAt < $1.startedAt }) where row.project != nil && !row.ignored {
+            if let group = result.last, let tail = group.last, tail.project == row.project,
+               row.startedAt - (group.map(\.endedAt).max() ?? tail.endedAt) <= projectGap {
+                result[result.count - 1].append(row)
+            } else {
+                result.append([row])
+            }
+        }
+        return result
+    }
+
     /// Groups consecutive blocks with the same assignment and ignored status
     /// into one calendar block, so a stretch of app switching reads as one piece of work.
     private func sessions(_ rows: [FocusRow]) -> [[FocusRow]] {
@@ -325,7 +344,10 @@ struct DayCalendar: View {
         let review = day.unassignedAppSeconds
         var summary = assigned == 0 && review == 0 ? (recorder.enabled ? "No completed app time" : "Snoozed")
             : review > 0 ? "\(duration(assigned)) assigned · \(duration(review)) to assign" : "\(duration(assigned)) assigned"
-        var items = sessions(automatic).filter { previewSource == nil || !$0[0].ignored }.map { rows in
+        // Known projects: one block per stretch of work. Everything else keeps its own consecutive grouping.
+        let known = Self.projectSessions(automatic)
+        let rest = automatic.filter { $0.project == nil || $0.ignored }
+        var items = (known + sessions(rest)).filter { previewSource == nil || !$0[0].ignored }.map { rows in
             Item(id: rows[0].id, start: rows[0].startedAt, end: rows.map(\.endedAt).max() ?? rows[0].endedAt,
                  lane: 0, kind: rows.count == 1 ? .block(rows[0]) : .session(rows))
         }
@@ -705,7 +727,7 @@ struct DayCalendar: View {
             }
             let tint = ProjectColor.color(for: project)
             let source = row.githubPr.map { "PR #\($0)" } ?? row.keyword.map { "rule “\($0)”" }
-            return Appearance(title: row.appName, subtitle: [project, source].compactMap { $0 }.joined(separator: " · "),
+            return Appearance(title: project, subtitle: [row.appName, source].compactMap { $0 }.joined(separator: " · "),
                               tint: tint, fill: Theme.block, dashed: false)
         case let .session(rows):
             let apps = SessionEditor.apps(rows)
@@ -722,7 +744,9 @@ struct DayCalendar: View {
                                   fill: Theme.card, dashed: true)
             }
             let tint = ProjectColor.color(for: project)
-            return Appearance(title: title, subtitle: project, tint: tint, fill: Theme.block, dashed: false)
+            let worked = apps.reduce(0.0) { $0 + $1.seconds }
+            let tools = apps.count == 1 ? apps[0].name : "\(apps.count) apps"
+            return Appearance(title: project, subtitle: "\(duration(worked)) · \(tools)", tint: tint, fill: Theme.block, dashed: false)
         case let .billing(span, _):
             let tint = ProjectColor.color(for: span.project)
             let money: String? = if case let .timeline(editing) = scope {
@@ -879,6 +903,12 @@ private struct SessionEditor: View {
         _project = State(initialValue: rows.first?.project ?? "")
     }
 
+    /// 0:24:46, as a timer shows it.
+    static func clock(_ seconds: Double) -> String {
+        let total = Int(seconds.rounded())
+        return String(format: "%d:%02d:%02d", total / 3600, total / 60 % 60, total % 60)
+    }
+
     /// Apps in the stretch, longest first.
     static func apps(_ rows: [FocusRow]) -> [(name: String, seconds: Double)] {
         Dictionary(grouping: rows, by: \.appName)
@@ -889,30 +919,41 @@ private struct SessionEditor: View {
     var body: some View {
         let apps = Self.apps(rows)
         VStack(alignment: .leading, spacing: 12) {
+            let worked = apps.reduce(0.0) { $0 + $1.seconds }
+            let span = ((rows.map(\.endedAt).max() ?? 0) - rows[0].startedAt) / 1000
             VStack(alignment: .leading, spacing: 3) {
-                Text(apps.count == 1 ? apps[0].name : "\(apps.count) apps").font(.headline)
+                Text(rows[0].project ?? (apps.count == 1 ? apps[0].name : "\(apps.count) apps")).font(.headline)
                 Text(range).font(.callout).foregroundStyle(.secondary)
                 if let client = rows[0].client {
                     Text(client).font(.callout).foregroundStyle(.secondary)
                 }
             }
-            VStack(alignment: .leading, spacing: 4) {
-                ForEach(apps.prefix(6), id: \.name) { app in
-                    HStack {
-                        Text(app.name).lineLimit(1)
+            VStack(alignment: .leading, spacing: 5) {
+                Text("Apps used").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                ForEach(apps, id: \.name) { app in
+                    HStack(spacing: 10) {
+                        Text(Self.clock(app.seconds)).monospacedDigit().foregroundStyle(.secondary)
+                        Text(app.name).fontWeight(.medium).lineLimit(1).truncationMode(.tail)
                         Spacer()
-                        Text(hoursText(String(app.seconds / 3600))).foregroundStyle(.secondary).monospacedDigit()
+                        Text(worked > 0 ? "\(Int((app.seconds / worked * 100).rounded())) %" : "")
+                            .monospacedDigit().foregroundStyle(.secondary)
                     }
                     .font(.callout)
                 }
-                if apps.count > 6 {
-                    Text("and \(apps.count - 6) more").font(.caption).foregroundStyle(.secondary)
+                Divider().padding(.vertical, 2)
+                HStack {
+                    Text("Time on this project")
+                    Spacer()
+                    Text(Self.clock(worked)).monospacedDigit()
                 }
-                let span = ((rows.map(\.endedAt).max() ?? 0) - rows[0].startedAt) / 1000
-                let other = span - apps.reduce(0.0) { $0 + $1.seconds }
-                if other >= 60 {
-                    Text("\(hoursText(String(other / 3600))) in gaps and switches under 30 s")
-                        .font(.caption).foregroundStyle(.secondary)
+                .font(.callout)
+                if span - worked >= 60 {
+                    HStack {
+                        Text("Active share of \(Self.clock(span))")
+                        Spacer()
+                        Text("\(Int((worked / span * 100).rounded())) %").monospacedDigit()
+                    }
+                    .font(.callout).foregroundStyle(.secondary)
                 }
             }
             Picker("Project for this block", selection: $project) {
