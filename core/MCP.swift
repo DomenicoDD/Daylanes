@@ -35,6 +35,32 @@ enum MCP {
         /// Why the tools are locked (trial over, no licence), or nil. Asked on every request, so a trial that
         /// ends while an agent is connected locks from the next call (core/LicenceStamp.swift).
         var lockReason: () -> String? = { LicenceStamp.lockReason() }
+        /// Why this server should be restarted before it answers tools, or nil. `serve` sets it to notice when
+        /// Daylanes is updated under a long-running connection, which would otherwise keep answering with the
+        /// old build's rules (an old Diary server filed entries under the wrong date).
+        var restartReason: () -> String? = { nil }
+    }
+
+    /// The server's own executable as it was at launch, to notice when an update replaces it.
+    struct ExecutableStamp: Equatable {
+        let file: Int?
+        let modified: Date?
+        let size: Int?
+
+        init?(path: String) {
+            guard let attributes = try? FileManager.default.attributesOfItem(atPath: path) else { return nil }
+            file = (attributes[.systemFileNumber] as? NSNumber)?.intValue
+            modified = attributes[.modificationDate] as? Date
+            size = (attributes[.size] as? NSNumber)?.intValue
+        }
+
+        static let restartMessage = "Daylanes was updated after this connection started, so this MCP server is out of date. Restart the agent session (or reconnect the Daylanes MCP server) and try again."
+
+        /// A check that compares the executable at `path` with how it was when this was called.
+        static func watcher(path: String?) -> () -> String? {
+            guard let path, let launched = ExecutableStamp(path: path) else { return { nil } }
+            return { ExecutableStamp(path: path) == launched ? nil : restartMessage }
+        }
     }
 
     /// A resource a client can attach: the same data as a tool, under a `tracker://` address.
@@ -146,6 +172,9 @@ enum MCP {
                     }
                     return MCP.failure(id: id, code: -32602, "Unknown tool")
                 }
+                if let reason = options.restartReason() {
+                    return MCP.success(id: id, MCP.errorResult(code: "restart_required", reason))
+                }
                 return MCP.success(id: id, call(tool, params["arguments"]).result)
             case "resources/list" where initialized:
                 let offered = Set(tools.map(\.name))
@@ -255,8 +284,10 @@ enum MCP {
     }
 
     /// The answer to any tool but get_status while the tools are locked.
-    static func lockedResult(_ reason: String) -> JSON {
-        let envelope = errorEnvelope(code: "trial_ended", reason)
+    static func lockedResult(_ reason: String) -> JSON { errorResult(code: "trial_ended", reason) }
+
+    static func errorResult(code: String, _ message: String) -> JSON {
+        let envelope = errorEnvelope(code: code, message)
         return .object([
             ("content", .array([.object([("type", .string("text")), ("text", .string(envelope.pythonText(indent: nil)))])])),
             ("structuredContent", envelope),
@@ -291,6 +322,9 @@ enum MCP {
 
     /// Serves until the client closes stdin.
     static func serve(options: Options) {
+        var options = options
+        let executable = Bundle.main.executablePath.map { URL(fileURLWithPath: $0).resolvingSymlinksInPath().path }
+        options.restartReason = ExecutableStamp.watcher(path: executable)
         var session = Session(options: options)
         while let line = readLine(strippingNewline: true) {
             if line.trimmingCharacters(in: .whitespaces).isEmpty { continue }

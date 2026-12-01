@@ -251,9 +251,18 @@ enum DiaryStore {
         try Store.setSetting(db, "diary_cutoff", DiaryClock.label(clock.cutoff))
     }
 
+    /// Runs `renameLateWorkdays` the first time a ledger opens, then never again. Running it on every open moved
+    /// entries that an older Daylanes (such as a long-running MCP server) had just saved onto the next day, so
+    /// a write to one date showed up under another.
+    static func renameLateWorkdaysOnce(_ db: Database) throws {
+        let key = "diary_late_workdays_renamed"
+        guard try Store.setting(db, key) == nil else { return }
+        try renameLateWorkdays(db)
+        try Store.setSetting(db, key, "1")
+    }
+
     /// Entries written before late cutoffs were named by the day they end on carry the day they start on, such
-    /// as "Nov 24" for 24 Nov 23:00 to 25 Nov 23:00. Renames them to the day they mostly cover. Safe to run on
-    /// every open: a renamed entry no longer starts on its own date.
+    /// as "Nov 24" for 24 Nov 23:00 to 25 Nov 23:00. Renames them to the day they mostly cover.
     static func renameLateWorkdays(_ db: Database) throws {
         let rows = try db.query("SELECT project, work_date, window FROM diary_entries ORDER BY work_date DESC")
         var renames: [(project: String, from: String, to: String)] = []
@@ -353,14 +362,20 @@ enum DiaryStore {
         // The newest workday that may have started a scheduled run: yesterday, or today when days are named
         // by the day they end on.
         let last = clock.namesByEnd ? clock.calendarDay(now) : clock.calendarDay(now).adding(days: -1)
-        guard first <= last else { return nil }
+        // Start at the routine's first day, or at the oldest saved entry when days were written before it, so a
+        // missing weekday between backfilled entries is due too.
+        let oldest = try db.first("SELECT MIN(work_date) FROM diary_entries WHERE project = ?", [project])?[0].string
+            .flatMap { try? Day.parse($0) }
+        let start = min(first, oldest ?? first)
+        guard start <= last else { return nil }
         let complete = Set(try db.query("""
             SELECT work_date FROM diary_entries WHERE project = ? AND work_date BETWEEN ? AND ?
             AND through >= json_extract(window, '$.end')
-            """, [project, first.iso, last.iso]).compactMap { $0[0].string })
-        for ordinal in first.ordinal...last.ordinal {
+            """, [project, start.iso, last.iso]).compactMap { $0[0].string })
+        for ordinal in start.ordinal...last.ordinal {
             let day = Day(ordinal: ordinal)
-            if complete.contains(day.iso) { continue }
+            // Weekends are only written on request, with an explicit work_date.
+            if day.weekday >= 5 || complete.contains(day.iso) { continue }
             guard let work = try workFor(day) else { continue }
             // An existing draft keeps its original boundary even if the diary clock was changed.
             let zone = TimeZone(identifier: work.window.timezone) ?? clock.zone

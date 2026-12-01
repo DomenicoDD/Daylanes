@@ -271,6 +271,108 @@ struct DiaryChecks {
                   && DiaryStore.entry(db, project: lateProject, day: tuesday.iso) == nil
                   && DiaryStore.entry(db, project: project, day: tuesday.iso) != nil,
                   "late-cutoff entries move once to the day they end on, early ones stay")
+
+        try workdayWindows(db, path: path, rome: rome)
         print("Diary checks passed")
+    }
+
+    /// A date always maps to its own window, writing one date leaves the others alone, and gaps are due.
+    static func workdayWindows(_ db: Database, path: String, rome: TimeZone) throws {
+        let midnight = DiaryClock(zone: rome, cutoff: 0)
+        try DiaryStore.saveClock(db, midnight)
+        let project = "Workbench"
+        try Store.createProject(db, name: project, client: "Example Studio", kind: "billable", folder: nil)
+        let routine = DiaryRoutine(firstDay: "2026-11-24")
+        try DiaryStore.saveRoutine(db, project: project, routine)
+        let now = midnight.instant(try Day.parse("2026-12-01"), at: 9 * 60 + 30)
+        let nov17 = try Day.parse("2026-11-17")
+        let nov18 = nov17.adding(days: 1)
+        let nov19 = nov17.adding(days: 2)
+        let nov20 = nov17.adding(days: 3)
+        let nov23 = nov17.adding(days: 6)
+        let nov24 = nov17.adding(days: 7)
+
+        func ask(_ day: Day) throws -> DiaryStore.Work {
+            guard let work = try DiaryStore.work(db, project: project, routine: routine, day: day, now: now) else {
+                throw EngineError.invalid("No work for \(day.iso)")
+            }
+            return work
+        }
+        func write(_ day: Day) throws {
+            let work = try ask(day)
+            _ = try db.transaction {
+                try DiaryStore.submit(db, project: project, work: work, through: work.through,
+                                      revision: work.draft?.revision ?? 0,
+                                      content: DiaryContent(headline: day.iso, summary: "Work on \(day.iso)."))
+            }
+        }
+
+        // 1. Each date starts at its own midnight in Rome (UTC+1 in November).
+        let first17 = try ask(nov17).window
+        let first18 = try ask(nov18).window
+        let first24 = try ask(nov24).window
+        try check(first17 == DiaryWindow(start: 1_794_870_000_000, end: 1_794_956_400_000, timezone: "Europe/Rome")
+                  && first18.start == 1_794_956_400_000 && first18.end == 1_795_042_800_000
+                  && first24.start == 1_795_474_800_000 && first24.end == 1_795_561_200_000,
+                  "a work date's window runs from its own midnight to the next")
+
+        // 2. Writing 17 Nov keeps the draft on 17 Nov, even after the ledger is opened again.
+        try write(nov17)
+        _ = try Schema.open(path)
+        let again17 = try ask(nov17)
+        let again18 = try ask(nov18)
+        try check(again17.draft?.content.headline == nov17.iso && again17.window == first17
+                  && again18.draft == nil && again18.window == first18,
+                  "writing one date leaves its window and the next date's window alone")
+
+        // 3. Daylight saving days are 23 and 25 hours long.
+        let spring = midnight.window(try Day.parse("2026-03-29"))
+        let autumn = midnight.window(try Day.parse("2026-10-25"))
+        try check(spring.end - spring.start == 23 * 3_600_000 && autumn.end - autumn.start == 25 * 3_600_000
+                  && Day.local(spring.start, rome).iso == "2026-03-29" && Day.local(autumn.end - 1, rome).iso == "2026-10-25",
+                  "daylight saving days keep their midnights")
+
+        // 4. A missing weekday before the routine's first day is due once later days are written; weekends are not.
+        try write(nov19)
+        try check(try DiaryStore.work(db, project: project, routine: routine, now: now)?.day == nov18,
+                  "the default query returns the oldest weekday gap")
+        try write(nov18)
+        try write(nov20)
+        try check(try DiaryStore.work(db, project: project, routine: routine, now: now)?.day == nov23,
+                  "the default query skips the weekend")
+
+        // An entry an older build saved with the window of the next day stays on the date it was saved under.
+        let evening = DiaryClock(zone: rome, cutoff: 23 * 60)
+        let legacy = "Legacy"
+        try Store.createProject(db, name: legacy, client: "Example Studio", kind: "billable", folder: nil)
+        try db.execute("INSERT INTO diary_entries (project, work_date, window, through, revision, content) VALUES (?, ?, ?, ?, 1, ?)",
+                       [legacy, nov19.iso, try DiaryStore.encode(DiaryWindow(
+                           start: DiaryClock.millis(evening.instant(nov19, at: 1380)),
+                           end: DiaryClock.millis(evening.instant(nov20, at: 1380)), timezone: rome.identifier)),
+                        0, try DiaryStore.encode(DiaryContent(headline: "Old build", summary: "Saved by an older build."))])
+        _ = try Schema.open(path)
+        _ = try Schema.open(path)
+        try check(try DiaryStore.entry(db, project: legacy, day: nov19.iso) != nil
+                  && DiaryStore.entry(db, project: legacy, day: nov20.iso) == nil,
+                  "opening the ledger no longer moves saved entries to another date")
+
+        // An MCP server whose executable was replaced by an update asks to be restarted instead of answering.
+        let binary = URL(fileURLWithPath: path).deletingLastPathComponent().appendingPathComponent("TrackerCLI")
+        try Data("old".utf8).write(to: binary)
+        let watch = MCP.ExecutableStamp.watcher(path: binary.path)
+        try check(watch() == nil, "an unchanged executable answers")
+        try FileManager.default.removeItem(at: binary)
+        try Data("new build".utf8).write(to: binary)
+        try check(watch() == MCP.ExecutableStamp.restartMessage, "a replaced executable asks for a restart")
+        var options = MCP.Options(databasePath: path, access: .write, diaryRoutine: routine.id, lockReason: { nil })
+        options.restartReason = watch
+        var session = MCP.Session(options: options)
+        _ = MCP.answer("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\"}", session: &session)
+        let reply = try JSON.parse(MCP.answer("""
+            {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_diary_work","arguments":{}}}
+            """, session: &session) ?? "{}")
+        try check(reply["result"]["isError"].boolValue == true
+                  && reply["result"]["structuredContent"]["error"]["code"].stringValue == "restart_required",
+                  "a stale Diary server refuses to read or write")
     }
 }
