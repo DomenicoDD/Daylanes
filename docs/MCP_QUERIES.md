@@ -603,7 +603,7 @@ Writing the queries first and then reading the code turned up these gaps. The fi
 
 ## Write a project diary
 
-Scheduled runs get this connection automatically. To connect an agent session yourself, use the registration command under **Diary → Set up diary… → Connect over MCP instead**. It starts the same local stdio server with `--access=write --diary-project=ROUTINE_UUID`. This connection exposes only `get_diary_work` and `submit_diary_entry` for that project. The default read access offers only the first tool. Regular ledger connections cannot use these tools. Its `initialize` instructions carry the full Diary guide and the project's brief. Agents without MCP can do the same from a shell: `TrackerCLI --db LEDGER diary guide|work|submit ROUTINE_UUID`, with `submit` reading the same arguments as JSON on stdin; this is what **Copy prompt** sets up.
+Scheduled runs get this connection automatically. To connect an agent session yourself, use the registration command under **Diary → Set up diary… → Connect over MCP instead**. It starts the same local stdio server with `--access=write --diary-project=ROUTINE_UUID`. This connection exposes only `get_diary_work`, `submit_diary_entry`, `get_diary_retro_work` and `submit_diary_retro` for that project. The default read access offers only the two `get_` tools. Regular ledger connections cannot use these tools. Its `initialize` instructions carry the full Diary guide and the project's brief. Agents without MCP can do the same from a shell: `TrackerCLI --db LEDGER diary guide|work|submit ROUTINE_UUID`, with `submit` reading the same arguments as JSON on stdin; this is what **Copy prompt** sets up.
 
 1. Call `get_diary_work` with an empty object. Read the project, the current `brief` and the returned `work`. If `work` is null, there is no due draft. Pass `work_date` only to intentionally backfill or refresh that date.
 2. Gather evidence from `start_inclusive` through `evidence_before` (exclusive). `end_exclusive` is the workday cutoff and can be later than the evidence cutoff on an early run. The draft contains the last agent entry and any user-edited fields.
@@ -626,3 +626,19 @@ Scheduled runs get this connection automatically. To connect an agent session yo
 Headline and summary are required. Additional sections can include their own `sources` array. Use labeled HTTP or HTTPS links. Each project and date has one draft. An exact retry leaves the revision unchanged. If another writer refreshed the draft first, fetch the current revision and interval before trying again. The app keeps personal edits separately and overlays them on the latest draft. An already-saved draft keeps its original workday window after a cutoff or time zone change.
 
 The schedule checks the oldest unfinished date starting with the day before the routine was first saved. A missed early run can go directly to a completed draft. The next check after a failed run retries after a 15-minute delay; **Write now** retries immediately. For late evidence after a completed draft, refresh the specific work date.
+
+## Write retrospectives
+
+Monthly, quarterly and yearly retrospectives are written from what the Diary already holds, so they need no new evidence search. A month is due once the day after it has passed, and only where it has entries; months come before the quarter and year they close. A retrospective saved while its period is still running is kept as *in progress* and comes due again once the period ends. A request from the app (**Write now**) goes before anything due.
+
+1. Call `get_diary_retro_work` with an empty object, or with `period` (`2026-11`, `2026-Q4` or `2026`) for a specific one. If `work` is null, nothing is due.
+2. Write from `work.inputs` and `work.stats`, as `brief` asks. A month's inputs are its entries; a quarter or year gets its shorter retrospectives, falling back to entry headlines where one is missing. For all projects combined, `inputs.project_retros` holds each project's retrospective of the same period and `stats.by_project` the per-project counts. Stats are computed by Daylanes: active days, entries, your tracked hours and agent run time.
+3. Call `submit_diary_retro` with `period` and `revision` copied from the result and an `entry` with `headline`, `summary`, and Markdown in `highlights`, `shipped`, `still_open` and `looking_ahead`, plus optional `sections` and `sources`.
+
+## One connection for every project
+
+`--access=write --diary-workspace` starts the Diary connection for every project. It adds `get_diary_tasks`, which lists the daily entries due (each with its `routine_id`) and the retrospectives due, per project and then for all projects combined (`project` null). `get_diary_work` and `submit_diary_entry` take the task's `routine_id`, so each project is written with its own brief and folders; the retrospective tools take `project`, or none for all projects.
+
+## Connection status
+
+Every MCP server records itself in the ledger when its agent initializes it (the client's name and version from `clientInfo`), refreshes that record every 30 seconds while the session is open, and marks it closed when the agent closes the connection. A record not refreshed for 90 seconds counts as gone. Each `get_diary_*` call also records when the agent last checked in for work. The Diary uses this to show whether an agent is connected now, when one last checked in, or that none ever has.

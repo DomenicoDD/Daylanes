@@ -32,6 +32,9 @@ enum MCP {
         /// Limits the regular connection to toolsets. A Diary connection is always project-scoped.
         var toolsets: Set<String>?
         var diaryRoutine: UUID?
+        /// The Diary connection for every project: a task list, each project's daily entries with its own brief,
+        /// and retrospectives per project and for all projects combined.
+        var diaryWorkspace = false
         /// Why the tools are locked (trial over, no licence), or nil. Asked on every request, so a trial that
         /// ends while an agent is connected locks from the next call (core/LicenceStamp.swift).
         var lockReason: () -> String? = { LicenceStamp.lockReason() }
@@ -94,6 +97,13 @@ enum MCP {
     struct Session {
         let options: Options
         var initialized = false
+        /// This server's row in `agent_connections`, recorded when the agent initializes it.
+        let connectionID = UUID().uuidString.lowercased()
+        var registered = false
+
+        var presenceKind: AgentPresence.Kind {
+            options.diaryWorkspace ? .workspace : options.diaryRoutine != nil ? .diary : .general
+        }
 
         init(options: Options) { self.options = options }
 
@@ -101,14 +111,18 @@ enum MCP {
         var tools: [MCPTool] {
             // After the trial only get_status answers; a Diary connection has no tools at all.
             let locked = options.lockReason() != nil
-            if locked, options.diaryRoutine != nil { return [] }
+            if locked, options.diaryRoutine != nil || options.diaryWorkspace { return [] }
+            let writes = { (tool: MCPTool) -> Bool in
+                Engine.operation(tool.operation)?.effect == .read || options.access == .write
+            }
             if let id = options.diaryRoutine {
-                return DiaryOperations.tools.filter { $0.name != "submit_diary_entry" || options.access == .write }.map { tool in
+                return (DiaryOperations.tools + DiaryOperations.retroTools).filter(writes).map { tool in
                     var tool = tool
                     tool.fixed = [("routine_id", .string(id.uuidString))]
                     return tool
                 }
             }
+            if options.diaryWorkspace { return DiaryOperations.workspaceTools.filter(writes) }
             return MCPTools.all.filter { tool in
                 if locked, tool.name != "get_status" { return false }
                 guard let operation = Engine.operation(tool.operation) else { return false }
@@ -139,12 +153,25 @@ enum MCP {
                 initialized = true
                 // A Diary connection introduces itself with the full guide and the project's brief.
                 var diaryGuide: String?
+                var diaryProject: String?
                 if let routine = options.diaryRoutine, let db = try? Database.readOnly(options.databasePath),
                    let project = try? DiaryStore.project(db, routine: routine),
                    let saved = try? DiaryStore.routine(db, project: project) {
+                    diaryProject = project
                     diaryGuide = DiaryGuide.text(project: project, client: try? Store.project(db, project)["client"].string,
                                                  brief: saved.brief, channel: .mcp,
                                                  clock: (try? DiaryStore.clock(db)) ?? DiaryClock(zone: .current, cutoff: 300))
+                }
+                if options.diaryWorkspace {
+                    let clock = (try? Database.readOnly(options.databasePath)).flatMap { try? DiaryStore.clock($0) }
+                    diaryGuide = DiaryGuide.workspace(clock ?? DiaryClock(zone: .current, cutoff: 300))
+                }
+                // Say that an agent is here, so the Diary can show it as connected.
+                if let db = try? Schema.open(options.databasePath) {
+                    let client = params["clientInfo"]
+                    registered = (try? AgentPresence.register(db, id: connectionID, kind: presenceKind, project: diaryProject,
+                                                              client: client["name"].stringValue,
+                                                              version: client["version"].stringValue)) != nil
                 }
                 return MCP.success(id: id, .object([
                     ("protocolVersion", .string(version)),
@@ -167,13 +194,17 @@ enum MCP {
                 guard let tool = tools.first(where: { $0.name == name }) else {
                     // A tool the client listed before the trial ended: say why, so the agent can tell the person.
                     if let reason = options.lockReason(),
-                       (MCPTools.all + DiaryOperations.tools).contains(where: { $0.name == name }) {
+                       (MCPTools.all + DiaryOperations.workspaceTools).contains(where: { $0.name == name }) {
                         return MCP.success(id: id, MCP.lockedResult(reason))
                     }
                     return MCP.failure(id: id, code: -32602, "Unknown tool")
                 }
                 if let reason = options.restartReason() {
                     return MCP.success(id: id, MCP.errorResult(code: "restart_required", reason))
+                }
+                if registered, let db = try? Database(path: options.databasePath, timeout: 2) {
+                    let worked = ["get_diary_work", "get_diary_tasks", "get_diary_retro_work"].contains(tool.name)
+                    try? AgentPresence.touch(db, id: connectionID, worked: worked)
                 }
                 return MCP.success(id: id, call(tool, params["arguments"]).result)
             case "resources/list" where initialized:
@@ -236,7 +267,7 @@ enum MCP {
                     DistributedNotificationCenter.default().postNotificationName(Focus.rulesChanged, object: nil,
                                                                                  userInfo: nil, deliverImmediately: true)
                 }
-                if tool.name == "submit_diary_entry", data["changed"].boolValue == true {
+                if ["submit_diary_entry", "submit_diary_retro"].contains(tool.name), data["changed"].boolValue == true {
                     DistributedNotificationCenter.default().postNotificationName(DiaryStore.changed, object: nil,
                                                                                  userInfo: nil, deliverImmediately: true)
                 }
@@ -326,15 +357,18 @@ enum MCP {
         let executable = Bundle.main.executablePath.map { URL(fileURLWithPath: $0).resolvingSymlinksInPath().path }
         options.restartReason = ExecutableStamp.watcher(path: executable)
         var session = Session(options: options)
+        // Beats every 30 seconds; does nothing until the agent initializes the connection.
+        let heartbeat = AgentPresence.Heartbeat(path: options.databasePath, id: session.connectionID)
         while let line = readLine(strippingNewline: true) {
             if line.trimmingCharacters(in: .whitespaces).isEmpty { continue }
             if let reply = answer(line, session: &session) {
                 FileHandle.standardOutput.write(Data((reply + "\n").utf8))
             }
         }
+        heartbeat.stop()
     }
 
-    /// `tracker [--db PATH] mcp [--access read|write] [--toolsets core,billing,admin,setup] [--diary-project ROUTINE_ID]`.
+    /// `tracker [--db PATH] mcp [--access read|write] [--toolsets core,billing,admin,setup] [--diary-project ROUTINE_ID | --diary-workspace]`.
     /// Returns the exit status, or nil when the arguments are another command.
     static func run(arguments: [String], environment: [String: String] = ProcessInfo.processInfo.environment) -> Int32? {
         var rest = arguments[...]
@@ -360,6 +394,10 @@ enum MCP {
         var options = Options(databasePath: "")
         while let word = rest.first {
             rest = rest.dropFirst()
+            if word == "--diary-workspace" {
+                options.diaryWorkspace = true
+                continue
+            }
             let parts = word.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
             let name = parts[0]
             var value: String? = parts.count > 1 ? parts[1] : nil
@@ -389,8 +427,11 @@ enum MCP {
                 return refuse("unrecognized argument \(word)")
             }
         }
-        if options.diaryRoutine != nil, options.toolsets != nil {
-            return refuse("--diary-project cannot be combined with --toolsets")
+        if options.diaryRoutine != nil || options.diaryWorkspace, options.toolsets != nil {
+            return refuse("--diary-project and --diary-workspace cannot be combined with --toolsets")
+        }
+        if options.diaryRoutine != nil, options.diaryWorkspace {
+            return refuse("use either --diary-project or --diary-workspace")
         }
         options.databasePath = database.map { Values.resolvedPath($0) } ?? Values.databasePath(environment: environment)
         serve(options: options)

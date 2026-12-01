@@ -6,10 +6,14 @@ struct AgentMCPCommand {
     var allowSetup = false
 
     var diaryRoutine: UUID?
+    /// The Diary connection for every project.
+    var diaryWorkspace = false
 
     var arguments: [String] {
-        var arguments = ["mcp", allowSetup || diaryRoutine != nil ? "--access=write" : "--access=read", "--db=\(database)"]
+        let writes = allowSetup || diaryRoutine != nil || diaryWorkspace
+        var arguments = ["mcp", writes ? "--access=write" : "--access=read", "--db=\(database)"]
         if let diaryRoutine { arguments.append("--diary-project=\(diaryRoutine.uuidString)") }
+        if diaryWorkspace { arguments.append("--diary-workspace") }
         return arguments
     }
 
