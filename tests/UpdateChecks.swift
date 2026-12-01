@@ -74,7 +74,8 @@ struct UpdateChecks {
         swap.waitUntilExit()
         precondition(kill(Int32(pid)!, 0) != 0, "the swap ran before the old app quit")
         precondition(swap.terminationStatus == 0)
-        precondition(try String(contentsOf: target.appending(path: "version"), encoding: .utf8) == "new")
+        let installed = try String(contentsOf: target.appending(path: "version"), encoding: .utf8)
+        precondition(installed == "new")
         precondition(!files.fileExists(atPath: staged.path))
         precondition(!files.fileExists(atPath: root.appending(path: "Updates/0.5.0/Previous.app").path))
     }
