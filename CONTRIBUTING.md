@@ -17,7 +17,7 @@ To try a change without touching your own data, run the CLI against a copy of th
 
 ## Check your change
 
-Run the checks in the README's [Verify](README.md#verify) section. CI runs the same checks on every pull request. At a minimum:
+Run the checks in the guide's [Verify](docs/GUIDE.md#verify) section. CI runs the same checks on every pull request. At a minimum:
 
 - `python3 -m unittest discover -s tests` for the Python reference engine,
 - the Swift checks for any area you touched (`tests/*Checks.swift`),
