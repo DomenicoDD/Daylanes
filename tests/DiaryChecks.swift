@@ -389,6 +389,14 @@ struct DiaryChecks {
                   "a project's connection cannot reach another project")
         try check(try tool("get_diary_retro_work", using: &writer)["structuredContent"]["data"]["work"]["period"].stringValue == "2025-11",
                   "the next due month follows")
+        let late = try Day.parse("2025-10-08")
+        try db.execute("INSERT INTO diary_entries (project, work_date, window, through, revision, content) VALUES (?, ?, ?, ?, 1, ?)",
+                       [orchard, late.iso, try DiaryStore.encode(clock.window(late)), clock.window(late).end,
+                        try DiaryStore.encode(DiaryContent(headline: "Late entry", summary: "Backfilled."))])
+        try check(try DiaryRetroStore.due(db, project: orchard).first?.key == "2025-10",
+                  "a finished retrospective comes due again when a daily entry is added to its period")
+        try db.execute("DELETE FROM diary_entries WHERE project = ? AND work_date = ?", [orchard, late.iso])
+        try check(try DiaryRetroStore.due(db, project: orchard).first?.key == "2025-11", "and settles once its inputs match again")
 
         // The connection for every project lists the work, and writes all projects combined.
         var workspace = mcp(path, workspace: true)
@@ -404,6 +412,8 @@ struct DiaryChecks {
                   && retros.last?["project"].isNull == true,
                   "tasks list each project's retrospectives, then all projects")
         let combined = try tool("get_diary_retro_work", .object([("period", .string("2025-10"))]), using: &workspace)["structuredContent"]["data"]
+        try check(combined["work"]["inputs"]["project_retros"].arrayValue?.first?["sources"].arrayValue?.count == 1,
+                  "shorter retrospectives keep their source links")
         try check(combined["scope"]["project"].isNull && combined["work"]["inputs"]["project_retros"].arrayValue?.first?["headline"].stringValue == "Orchard fixtures shipped"
                   && combined["work"]["stats"]["by_project"].arrayValue?.count == 1,
                   "all projects build on each project's retrospective")

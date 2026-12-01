@@ -259,13 +259,20 @@ enum DiaryRetroStore {
             : "SELECT DISTINCT work_date FROM diary_entries WHERE work_date >= ? AND project = ?",
             [start.iso] + scope)
         let days = Set(dayRows.compactMap { row -> Day? in row[0].string.flatMap { text in try? Day.parse(text) } })
-        let finished = Set(try db.query("SELECT period FROM diary_retros WHERE project IS ? AND complete = 1", [project])
-            .compactMap { $0[0].string })
+        // A finished retrospective comes due again when what it was written from changed: a late daily entry,
+        // a refreshed one, or a shorter retrospective written after it.
+        var finished: [String: String] = [:]
+        for row in try db.query("SELECT period, inputs FROM diary_retros WHERE project IS ? AND complete = 1", [project]) {
+            if let key = row["period"].string { finished[key] = row["inputs"].string ?? "" }
+        }
         var due: [DiaryPeriod] = []
         for kind in DiaryPeriod.Kind.allCases {
             var period = DiaryPeriod(kind, containing: start)
             while ended(period, clock: clock, now: now) {
-                if !finished.contains(period.key), days.contains(where: period.contains) { due.append(period) }
+                if days.contains(where: period.contains),
+                   try finished[period.key].map({ $0 != (try fingerprint(db, project: project, period: period)) }) ?? true {
+                    due.append(period)
+                }
                 period = period.next
             }
         }
@@ -287,24 +294,52 @@ enum DiaryRetroStore {
         }
         let complete = ended(period, clock: clock, now: now)
         let old = try retro(db, project: project, period: period)
+        let inputs = try fingerprint(db, project: project, period: period)
         try db.execute("DELETE FROM diary_requests WHERE project IS ? AND target = ?", [project, period.key])
-        if let old, old.content == content, old.complete == complete { return false }
+        let sameInputs = try db.first("SELECT inputs FROM diary_retros WHERE project IS ? AND period = ?",
+                                      [project, period.key])?["inputs"].string == inputs
+        if let old, old.content == content, old.complete == complete, sameInputs { return false }
         guard revision == (old?.revision ?? 0) else {
             throw EngineError.conflict("The retrospective changed. Fetch it again before submitting.")
         }
         let stamp = DiaryClock.millis(now)
         if old == nil {
             try db.execute("""
-                INSERT INTO diary_retros (project, period, revision, content, written_at, complete)
-                VALUES (?, ?, ?, ?, ?, ?)
-                """, [project, period.key, revision + 1, try DiaryStore.encode(content), stamp, complete])
+                INSERT INTO diary_retros (project, period, revision, content, written_at, complete, inputs)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """, [project, period.key, revision + 1, try DiaryStore.encode(content), stamp, complete, inputs])
         } else {
             try db.execute("""
-                UPDATE diary_retros SET revision = ?, content = ?, written_at = ?, complete = ?
+                UPDATE diary_retros SET revision = ?, content = ?, written_at = ?, complete = ?, inputs = ?
                 WHERE project IS ? AND period = ?
-                """, [revision + 1, try DiaryStore.encode(content), stamp, complete, project, period.key])
+                """, [revision + 1, try DiaryStore.encode(content), stamp, complete, inputs, project, period.key])
         }
         return true
+    }
+
+    /// What a retrospective is written from, in a form that changes whenever its inputs do: the period's daily
+    /// entries and their revisions, its shorter retrospectives, and for all projects each project's own.
+    static func fingerprint(_ db: Database, project: String?, period: DiaryPeriod) throws -> String {
+        let last = period.end.adding(days: -1).iso
+        var range: [SQLBindable] = [period.first.iso, last]
+        var sql = "SELECT COUNT(*), COALESCE(SUM(revision), 0) FROM diary_entries WHERE work_date BETWEEN ? AND ?"
+        if let project { sql += " AND project = ?"; range.append(project) }
+        var parts: [String] = []
+        if let row = try db.first(sql, range) { parts.append("\(row[0].int ?? 0)/\(row[1].int ?? 0)") }
+        let keys = period.parts.map(\.key)
+        if !keys.isEmpty {
+            let marks = Array(repeating: "?", count: keys.count).joined(separator: ", ")
+            let params: [SQLBindable] = [project] + keys.map { $0 as SQLBindable }
+            let row = try db.first("SELECT COUNT(*), COALESCE(SUM(revision), 0) FROM diary_retros WHERE project IS ? AND period IN (\(marks))",
+                                   params)
+            parts.append("\(row?[0].int ?? 0)/\(row?[1].int ?? 0)")
+        }
+        if project == nil {
+            let row = try db.first("SELECT COUNT(*), COALESCE(SUM(revision), 0) FROM diary_retros WHERE project IS NOT NULL AND period = ?",
+                                   [period.key])
+            parts.append("\(row?[0].int ?? 0)/\(row?[1].int ?? 0)")
+        }
+        return parts.joined(separator: " ")
     }
 
     // MARK: - What the writer reads
@@ -328,6 +363,9 @@ enum DiaryRetroStore {
             ("project", .optional(retro.project)), ("period", .string(retro.period.key)), ("label", .string(retro.period.label)),
             ("in_progress", .bool(!retro.complete)), ("headline", .string(retro.headline)), ("summary", .string(retro.summary)),
             ("details", .array(retro.details.map { .object([("title", .string($0.title)), ("text", .string($0.text))]) })),
+            ("sources", .array(retro.content.allSources.map {
+                .object([("title", .string($0.title)), ("url", .string($0.url.absoluteString))])
+            })),
         ])
     }
 

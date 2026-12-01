@@ -131,7 +131,8 @@ CREATE INDEX IF NOT EXISTS diary_entries_work_date ON diary_entries(work_date);
 CREATE TABLE IF NOT EXISTS diary_retros (
     project TEXT REFERENCES projects(name) ON UPDATE CASCADE ON DELETE CASCADE,
     period TEXT NOT NULL, revision INTEGER NOT NULL, content TEXT NOT NULL, edits TEXT NOT NULL DEFAULT '{}',
-    written_at INTEGER NOT NULL, complete INTEGER NOT NULL DEFAULT 0 CHECK (complete IN (0, 1))
+    written_at INTEGER NOT NULL, complete INTEGER NOT NULL DEFAULT 0 CHECK (complete IN (0, 1)),
+    inputs TEXT NOT NULL DEFAULT ''
 );
 CREATE UNIQUE INDEX IF NOT EXISTS diary_retros_scope ON diary_retros(ifnull(project, ''), period);
 CREATE TABLE IF NOT EXISTS diary_requests (
