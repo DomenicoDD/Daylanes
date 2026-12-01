@@ -19,6 +19,32 @@ struct FocusObservation {
     var match: FocusRule? = nil
     var github: GitHubPage? = nil
     var client: String? = nil
+    /// The window title and page address, when Settings keeps them.
+    var detail: ActivityDetail? = nil
+}
+
+/// A window title and page address (origin and path only) the person spent time on.
+struct ActivityDetail: Hashable, Encodable {
+    let title: String
+    let address: String
+
+    /// What decides that the person moved on: the page in a browser, otherwise the window title without
+    /// the unread counts and markers apps put in front of it ("(3) Inbox", "• Draft").
+    var place: String {
+        if !address.isEmpty { return address }
+        var text = Substring(title)
+        while true {
+            let trimmed = text.drop { $0 == " " || $0 == "•" || $0 == "*" }
+            if trimmed.first == "(", let close = trimmed.firstIndex(of: ")"),
+               trimmed[trimmed.index(after: trimmed.startIndex)..<close].allSatisfy(\.isNumber) {
+                text = trimmed[trimmed.index(after: close)...]
+            } else {
+                text = trimmed
+                break
+            }
+        }
+        return String(text)
+    }
 }
 
 struct FocusBlock: Encodable, Identifiable {
@@ -30,10 +56,16 @@ struct FocusBlock: Encodable, Identifiable {
     let client: String?
     var end: Date
     var closed = false
+    /// Time on each title and address during the block, sent only when Settings keeps them.
+    var details: [ActivityDetail: TimeInterval] = [:]
 
     enum CodingKeys: String, CodingKey {
         case id, appID = "app_id", appName = "app_name"
-        case start = "started_at", end = "ended_at", closed, match, github, client, ignored
+        case start = "started_at", end = "ended_at", closed, match, github, client, ignored, details
+    }
+
+    private struct DetailTime: Encodable {
+        let title: String, address: String, millis: Int64
     }
 
     func encode(to encoder: Encoder) throws {
@@ -50,6 +82,11 @@ struct FocusBlock: Encodable, Identifiable {
             try output.encodeIfPresent(match, forKey: .match)
             try output.encodeIfPresent(github, forKey: .github)
             try output.encodeIfPresent(client, forKey: .client)
+            if !details.isEmpty {
+                let top = details.sorted { $0.value != $1.value ? $0.value > $1.value : $0.key.title < $1.key.title }.prefix(20)
+                try output.encode(top.map { DetailTime(title: $0.key.title, address: $0.key.address,
+                                                       millis: Int64(($0.value * 1000).rounded())) }, forKey: .details)
+            }
         }
     }
 }
@@ -78,8 +115,10 @@ struct FocusSession {
             accrue(app: app, observation: last, from: last.at, to: inputContinued ? next.at : min(next.at, idleAt))
         }
 
+        // With titles kept, a new window title or page starts a new block, so each part can go to its own project.
+        let movedOn = next.detail != nil && last.detail != nil && next.detail?.place != last.detail?.place
         if next.app != last.app || next.match != last.match || next.github != last.github || next.client != last.client
-            || next.at >= idleAt && !inputContinued {
+            || movedOn || next.at >= idleAt && !inputContinued {
             completed += finish()
         }
         if let app = next.app, next.app == last.app, next.idle < Self.idleLimit,
@@ -102,6 +141,9 @@ struct FocusSession {
                                      client: observation.client, end: end)
         } else {
             activeBlock?.end = end
+        }
+        if let detail = observation.detail {
+            activeBlock?.details[detail, default: 0] += end.timeIntervalSince(start)
         }
     }
 

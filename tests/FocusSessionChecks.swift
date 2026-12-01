@@ -61,6 +61,19 @@ struct FocusSessionChecks {
         let unmapped = focus.observe(observation(2, app: browser))
         assert(unmapped.count == 1 && unmapped[0].client == "Other" && focus.activeBlock == nil)
 
+        let slackURL = "https://app.slack.com/client/TWORKSPACE/CCHANNEL"
+        let slackTitle = "#website (Channel) - Acme - Slack"
+        let websiteRule = FocusRule(id: "slack-browser", field: "url", keyword: slackURL, appScope: nil,
+                                    tag: nil, project: "Website")
+        let desktopRule = FocusRule(id: "slack-desktop", field: "window", keyword: slackTitle, appScope: nil,
+                                    tag: nil, project: "Website", appID: SlackTrackingContext.desktopAppID)
+        assert(FocusRule.match(rules: [websiteRule], app: "Chrome", title: nil,
+                               tab: TabAddress(slackURL + "?thread_ts=1.23")) == websiteRule)
+        assert(FocusRule.match(rules: [desktopRule], app: "Slack", appID: SlackTrackingContext.desktopAppID,
+                               title: "(4) " + slackTitle) == desktopRule)
+        assert(FocusRule.match(rules: [desktopRule], app: "Slack", appID: SlackTrackingContext.desktopAppID,
+                               title: "#website (Channel) - Another workspace - Slack") == nil)
+
         let appRule = FocusRule(id: "app", field: "app", keyword: "browser", appScope: nil,
                                 tag: nil, project: "General")
         let client = FocusRule(id: "client", field: "window", keyword: "café client", appScope: "browser",
@@ -71,6 +84,43 @@ struct FocusSessionChecks {
         assert(FocusRule.match(rules: [appRule, client], app: "Browser", title: nil) == appRule)
         assert(FocusRule.match(rules: [appRule, client, other], app: "Browser", title: "Café Client") == nil)
         assert(FocusRule.match(rules: [client], app: "Editor", title: "Café Client") == nil)
+
+        // Titles and addresses add up per block when the recorder passes them
+        var titled = FocusSession()
+        func seen(_ elapsed: Double, _ title: String) -> FocusObservation {
+            var next = observation(elapsed)
+            next.detail = ActivityDetail(title: title, address: "")
+            return next
+        }
+        _ = titled.observe(seen(0, "Plan"))
+        _ = titled.observe(seen(2, "(2) Plan"))
+        let planBlock = titled.observe(seen(3, "Inbox"))
+        // A counter in front of the title is the same window; a new title starts a new block.
+        assert(planBlock.count == 1 && planBlock[0].end == origin.addingTimeInterval(3))
+        assert(planBlock[0].details[ActivityDetail(title: "Plan", address: "")] == 2)
+        assert(planBlock[0].details[ActivityDetail(title: "(2) Plan", address: "")] == 1)
+        _ = titled.observe(seen(5, "Inbox"))
+        let inboxBlock = titled.stop()
+        assert(inboxBlock.first?.start == origin.addingTimeInterval(3) && inboxBlock.first?.details.count == 1)
+        assert(ActivityDetail(title: "• (12) Slack", address: "").place == "Slack")
+        assert(ActivityDetail(title: "Doc", address: "https://a.example/x").place == "https://a.example/x")
+        // Without kept titles, blocks still split only by app and rule.
+        var plain = FocusSession()
+        _ = plain.observe(observation(0))
+        assert(plain.observe(observation(1)).isEmpty && plain.observe(observation(2)).isEmpty)
+
+                // Automatic name rules match whole words only; saved window rules still match any part of the title.
+        let named = FocusRule(id: "auto:project:Tracker", field: "window", keyword: "Tracker", appScope: nil,
+                              tag: nil, project: "Tracker", automatic: "project")
+        func automatic(_ title: String) -> FocusRule? {
+            if case let .matched(rule) = FocusRule.resolve(rules: [], app: "Editor", title: title, automatic: [named]) { return rule }
+            return nil
+        }
+        assert(automatic("Tracker – main.swift") == named && automatic("Open (Tracker)") == named)
+        assert(automatic("BugTracker") == nil && automatic("Trackers list") == nil && automatic("tracker2") == nil)
+        assert(automatic("Trackers and Tracker") == named)
+        let saved = FocusRule(id: "saved", field: "window", keyword: "Tracker", appScope: nil, tag: nil, project: "Tracker")
+        assert(FocusRule.match(rules: [saved], app: "Editor", title: "BugTracker") == saved)
 
         let installed = FocusRule(id: "installed", field: "app", keyword: "Browser", appScope: nil,
                                   tag: nil, project: "Installed", appID: "com.example.browser")

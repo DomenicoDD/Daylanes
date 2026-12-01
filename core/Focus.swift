@@ -82,17 +82,94 @@ enum Focus {
             if changed > 0, let client = client.stringValue {
                 try db.execute("INSERT OR IGNORE INTO focus_clients SELECT ?, name FROM clients WHERE name = ?", [key, client])
             }
+            if changed > 0, !ignored, !block["details"].isNull, try keepsDetails(db) {
+                try storeDetails(db, block: key, block["details"])
+            }
         }
+    }
+
+    // MARK: Window titles and page addresses (opt-in)
+
+    static let detailsSetting = "keep_activity_details"
+    static let maxDetails = 20
+
+    static func keepsDetails(_ db: Database) throws -> Bool {
+        try Store.setting(db, detailsSetting, "0") == "1"
+    }
+
+    /// Turning the setting off stops new titles; what was kept stays until it is deleted on purpose.
+    static func setKeepDetails(_ db: Database, _ enabled: Bool) throws {
+        try Store.setSetting(db, detailsSetting, enabled ? "1" : "0")
+    }
+
+    /// Deletes kept titles and addresses: all of them, those of some blocks, or those of blocks in a time range.
+    @discardableResult
+    static func deleteDetails(_ db: Database, all: Bool, blocks: [String]?, since: Int?, until: Int?) throws -> Int {
+        if all {
+            guard blocks == nil, since == nil else { throw EngineError.invalid("Choose all, some blocks, or a period") }
+            return try db.execute("DELETE FROM focus_details")
+        }
+        if let blocks {
+            guard !blocks.isEmpty, blocks.count <= 1000, since == nil else {
+                throw EngineError.invalid("Give between 1 and 1,000 block IDs, without a period")
+            }
+            var deleted = 0
+            for id in blocks { deleted += try db.execute("DELETE FROM focus_details WHERE block_id = ?", [id]) }
+            return deleted
+        }
+        guard let since, let until else { throw EngineError.invalid("Choose all, some blocks, or a period") }
+        return try db.execute("DELETE FROM focus_details WHERE block_id IN "
+                              + "(SELECT id FROM focus_blocks WHERE ended_at > ? AND started_at < ?)", [since, until])
+    }
+
+    /// The titles and addresses seen during a block, with the time on each. The recorder sends the whole set
+    /// with every checkpoint, so it replaces what was stored. Queries and fragments never reach the ledger.
+    static func storeDetails(_ db: Database, block: String, _ details: JSON) throws {
+        guard let list = details.arrayValue, list.count <= maxDetails else {
+            throw EngineError.invalid("Expected up to \(maxDetails) activity details")
+        }
+        var rows: [String: (title: String, address: String, millis: Int)] = [:]
+        for item in list {
+            guard item.pairs != nil, case let .int(millis) = item["millis"], millis >= 0 else {
+                throw EngineError.invalid("Invalid activity detail")
+            }
+            let title = String((item["title"].stringValue ?? "").pythonStripped.prefix(300))
+            var address = item["address"].stringValue ?? ""
+            address = String(address.prefix { $0 != "?" && $0 != "#" }.prefix(512))
+            if !address.isEmpty, !(address.hasPrefix("https://") || address.hasPrefix("http://")) { address = "" }
+            guard !title.isEmpty || !address.isEmpty else { continue }
+            let key = title + "\u{1F}" + address
+            rows[key] = (title, address, (rows[key]?.millis ?? 0) + Int(millis))
+        }
+        try db.execute("DELETE FROM focus_details WHERE block_id = ?", [block])
+        for row in rows.values {
+            try db.execute("INSERT INTO focus_details VALUES (?, ?, ?, ?)", [block, row.title, row.address, row.millis])
+        }
+    }
+
+    /// The titles and sites that took the most time in a set of blocks, for review.
+    static func topDetails(_ db: Database, where condition: String, _ parameters: [SQLBindable], limit: Int = 5) throws -> (titles: JSON, sites: JSON) {
+        let titles = try db.query(
+            "SELECT title, sum(millis) AS millis FROM focus_details JOIN focus_blocks ON focus_blocks.id = focus_details.block_id "
+            + "WHERE title != '' AND \(condition) GROUP BY title ORDER BY millis DESC, title LIMIT ?", parameters + [limit])
+        let sites = try db.query(
+            "SELECT address, sum(millis) AS millis FROM focus_details JOIN focus_blocks ON focus_blocks.id = focus_details.block_id "
+            + "WHERE address != '' AND \(condition) GROUP BY address ORDER BY millis DESC, address LIMIT ?", parameters + [limit])
+        return (.array(titles.map { .object([("title", $0["title"].json), ("millis", $0["millis"].json)]) }),
+                .array(sites.map { .object([("address", $0["address"].json), ("millis", $0["millis"].json)]) }))
     }
 
     static func config(_ db: Database) throws -> JSON {
         let rules = try db.query("SELECT * FROM focus_rules ORDER BY field, keyword COLLATE NOCASE, id").map(ruleObject)
         let chromeClients = try db.query("SELECT profile_id, client FROM chrome_profile_clients ORDER BY profile_id")
             .compactMap { row in row["profile_id"].string.map { ($0, row["client"].json) } }
+        let slackClients = try db.query("SELECT * FROM slack_workspace_clients ORDER BY coalesce(desktop_name, workspace_id) COLLATE NOCASE, id")
         return .object([("enabled", .bool(try Store.setting(db, "focus_enabled", "0") == "1")),
                         ("rules", .array(rules)), ("auto_rules", .array(try autoRules(db))),
                         ("auto_rules_off", JSON.strings(pythonSorted(try autoRulesOff(db)))),
-                        ("github_routes", try GitHub.routesJSON(db)), ("chrome_profile_clients", .object(chromeClients))])
+                        ("github_routes", try GitHub.routesJSON(db)), ("chrome_profile_clients", .object(chromeClients)),
+                        ("slack_workspace_clients", .array(slackClients.map(\.object))),
+                        ("keep_details", .bool(try keepsDetails(db)))])
     }
 
     static func setChromeProfileClient(_ db: Database, profileID: String, client: String?) throws {
@@ -106,6 +183,40 @@ enum Focus {
         try db.execute("INSERT OR IGNORE INTO clients VALUES (?)", [client])
         try db.execute("INSERT INTO chrome_profile_clients VALUES (?, ?) ON CONFLICT(profile_id) DO UPDATE SET client = excluded.client",
                        [profileID, client])
+    }
+
+    static func setSlackWorkspaceClient(_ db: Database, id: String?, workspace: String?, desktopName: String?, client: String?) throws {
+        let id = try id.map(canonicalUUID)
+        if let id, try db.first("SELECT 1 FROM slack_workspace_clients WHERE id = ?", [id]) == nil {
+            throw EngineError.notFound("This Slack workspace mapping no longer exists")
+        }
+        guard let client else {
+            guard let id else { throw EngineError.invalid("Choose a Slack workspace mapping to clear") }
+            try db.execute("DELETE FROM slack_workspace_clients WHERE id = ?", [id])
+            return
+        }
+
+        let workspaceID = workspace.flatMap(SlackTrackingContext.workspaceID(fromInput:))
+        let name = desktopName.flatMap(SlackTrackingContext.workspaceName)
+        if workspace != nil && workspaceID == nil { throw EngineError.invalid("Enter a Slack workspace ID or browser URL") }
+        if desktopName != nil && name == nil { throw EngineError.invalid("Use a Slack desktop workspace name of up to 150 characters") }
+        guard workspaceID != nil || name != nil else { throw EngineError.invalid("Enter a Slack workspace ID or desktop name") }
+        guard try Store.clientList(db).contains(client) else { throw EngineError.notFound("Unknown client: \(client)") }
+
+        let mappings = try db.query("SELECT id, workspace_id, desktop_name FROM slack_workspace_clients")
+        if mappings.contains(where: { row in
+            row["id"].string != id && (
+                workspaceID.map { row["workspace_id"].string == $0 } == true
+                    || name.map { row["desktop_name"].string?.caseInsensitiveCompare($0) == .orderedSame } == true
+            )
+        }) {
+            throw EngineError.conflict("This Slack workspace is already mapped. Edit its existing mapping.")
+        }
+        try db.execute("INSERT OR IGNORE INTO clients VALUES (?)", [client])
+        try db.execute("INSERT INTO slack_workspace_clients (id, workspace_id, desktop_name, client) VALUES (?, ?, ?, ?) "
+                       + "ON CONFLICT(id) DO UPDATE SET workspace_id = excluded.workspace_id, "
+                       + "desktop_name = excluded.desktop_name, client = excluded.client",
+                       [id ?? UUID().uuidString.lowercased(), workspaceID, name, client])
     }
 
     static let autoMinLength = 3
@@ -203,6 +314,8 @@ enum Focus {
     /// A domain ("app.example.com") or an HTTP(S) URL without query or fragment, normalised the way
     /// Python's `urllib.parse.urlsplit` and the IDNA codec read it.
     static func browserRule(_ field: String, _ keyword: String) throws -> String {
+        // An address typed without a scheme ("github.com/org") is an HTTPS URL, as the rule editor reads it.
+        let keyword = field == "url" && !keyword.contains("://") ? "https://" + keyword : keyword
         if keyword.unicodeScalars.contains(where: { $0.properties.isWhitespace || $0.value < 32 || (0x1C...0x1F).contains($0.value) }) {
             throw EngineError.invalid("A domain or URL cannot contain whitespace")
         }
@@ -446,6 +559,39 @@ enum Focus {
     }
 
     /// The Monday-to-Sunday week containing `day`, with each day's blocks and agent runtime.
+    /// Closed app blocks with no project and not ignored, one row per app and fallback client, largest first.
+    /// These are what get_status counts as unassigned_blocks; agent work without a project is a separate list.
+    static func unassignedActivity(_ db: Database, since: Int, until: Int, bounds: (String, String), limit: Int) throws -> JSON {
+        let rows = try db.query(
+            "SELECT app_id, app_name, focus_clients.client AS client, count(*) AS blocks, "
+            + "sum(min(ended_at, ?) - max(started_at, ?)) AS millis, max(ended_at) AS last_at, "
+            + "max(focus_blocks.id) AS sample_block_id FROM focus_blocks "
+            + "LEFT JOIN focus_clients ON focus_clients.block_id = focus_blocks.id "
+            + "WHERE project IS NULL AND ignored = 0 AND closed = 1 AND ended_at > ? AND started_at < ? "
+            + "GROUP BY app_id, app_name, focus_clients.client ORDER BY millis DESC, app_name LIMIT ?",
+            [until, since, since, until, max(1, min(limit, 500))])
+        let total = try db.first(
+            "SELECT count(*), coalesce(sum(min(ended_at, ?) - max(started_at, ?)), 0) FROM focus_blocks "
+            + "WHERE project IS NULL AND ignored = 0 AND closed = 1 AND ended_at > ? AND started_at < ?",
+            [until, since, since, until])
+        let zone = try Values.zone(try Store.timezoneName(db))
+        return .object([
+            ("start", .string(bounds.0)), ("end_exclusive", .string(bounds.1)),
+            ("block_count", .int(Int64(total?[0].int ?? 0))), ("millis", .int(Int64(total?[1].int ?? 0))),
+            ("keeps_details", .bool(try keepsDetails(db))),
+            ("apps", .array(try rows.map { row in
+                let top = try topDetails(db, where: "project IS NULL AND ignored = 0 AND closed = 1 AND ended_at > ? AND started_at < ? "
+                                         + "AND app_id = ? AND app_name = ?",
+                                         [since, until, row["app_id"].string ?? "", row["app_name"].string ?? ""])
+                return .object([("app_id", row["app_id"].json), ("app_name", row["app_name"].json), ("client", row["client"].json),
+                         ("blocks", row["blocks"].json), ("millis", row["millis"].json),
+                         ("last_at", AgentOperations.instant(row["last_at"].int, zone: zone)),
+                         ("sample_block_id", row["sample_block_id"].json),
+                         ("top_titles", top.titles), ("top_sites", top.sites)])
+            })),
+        ])
+    }
+
     static func weekTimeline(_ db: Database, day text: String?) throws -> JSON {
         let zoneName = try Store.timezoneName(db)
         let zone = try Values.zone(zoneName)

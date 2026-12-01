@@ -226,8 +226,13 @@ struct MCPChecks {
         check(!welcome.contains("read-only") && welcome.contains("set_up_project"), "write access explains the setup tools")
         let writable = try send("tools/list")["result"]["tools"].arrayValue ?? []
         let writers = writable.filter { $0["annotations"]["readOnlyHint"] == .bool(false) }.compactMap { $0["name"].stringValue }
-        check(Set(writers) == ["create_client", "set_up_project", "move_project", "map_folder", "create_tracking_rule", "update_tracking_rule"],
+        check(Set(writers) == ["create_client", "set_up_project", "move_project", "map_folder", "create_tracking_rule", "update_tracking_rule",
+                               "delete_tracking_rule", "assign_activity", "set_chrome_profile_client", "sync_agents",
+                               "delete_activity_details", "set_slack_workspace_client"],
               "write access adds the setup tools only")
+        check(writable.first { $0["name"].stringValue == "delete_tracking_rule" }?["annotations"]["destructiveHint"] == .bool(true),
+              "deleting a rule is marked destructive")
+        check(!writable.contains { $0["name"].stringValue == "set_tracking_enabled" }, "tracking can't be turned off over MCP")
         check(!writable.contains { ["save_rule", "log_time", "set_billing_terms", "delete_entry"].contains($0["name"].stringValue ?? "") },
               "rates, raw writes and entry deletion stay out of reach")
         check(try tool("get_status")["structuredContent"]["data"]["access"].stringValue == "write", "status reports write access")
@@ -319,6 +324,70 @@ struct MCPChecks {
               "setting a project on an ignored rule resumes tracking")
         let missing = try tool("update_tracking_rule", #"{"id":"missing","tag":"Meeting"}"#)
         check(missing["structuredContent"]["error"]["code"] == .string("not_found"), "editing a missing rule never creates it")
+
+        let bare = try data("create_tracking_rule", #"{"project":"Site","field":"url","keyword":"github.com/acme/site/"}"#)
+        check(bare["rule"]["keyword"] == .string("https://github.com/acme/site"), "a URL without a scheme is read as https")
+        let removed = try data("delete_tracking_rule", #"{"id":"\#(meetID)"}"#)
+        check(removed["deleted"]["id"] == .string(meetID), "a rule is deleted and returned")
+        check(try data("list_rules", "{}")["rules"].arrayValue?.contains { $0["id"].stringValue == meetID } == false, "the rule is gone")
+        check(try tool("delete_tracking_rule", #"{"id":"\#(meetID)"}"#)["structuredContent"]["error"]["code"] == .string("not_found"),
+              "deleting it twice says it is missing")
+        check(try tool("delete_tracking_rule", #"{"id":"auto:project:Site"}"#)["isError"] == .bool(true),
+              "automatic name rules can't be deleted")
+
+        let ledger = try Database(path: database)
+        for (id, end) in [("11111111-1111-4111-8111-111111111111", 1), ("22222222-2222-4222-8222-222222222222", 1),
+                          ("33333333-3333-4333-8333-333333333333", 0)] {
+            try ledger.execute("INSERT INTO focus_blocks VALUES (?, 'com.example.chat', 'Chat', ?, ?, ?, NULL, 0)",
+                               [id, Values.nowMillis() - 7_200_000, Values.nowMillis() - 3_600_000, end])
+        }
+        let appTime = try data("list_unassigned_activity", "{}")
+        check(appTime["block_count"].intValue == 2 && appTime["apps"].arrayValue?.first?["app_name"] == .string("Chat")
+              && appTime["millis"].intValue == 7_200_000, "unassigned app time is listed by app")
+        check(try data("get_status", "{}")["counts"]["unassigned_blocks"].intValue == 2, "status counts the same blocks")
+        check(appTime["apps"].arrayValue?.first?["top_titles"] == .array([]), "no titles are kept unless the setting is on")
+        let detailed = #"[{"id":"44444444-4444-4444-8444-444444444444","app_id":"com.example.chat","app_name":"Chat","started_at":1,"ended_at":60001,"closed":true,"details":[{"title":"Acme launch plan","address":"https://docs.example.com/d/1?token=secret#x","millis":45000},{"title":"Inbox","address":"","millis":15000}]}]"#
+        try Focus.record(ledger, try JSON.parse(detailed))
+        check(try ledger.query("SELECT * FROM focus_details").isEmpty, "details are dropped while the setting is off")
+        try Focus.setKeepDetails(ledger, true)
+        try ledger.execute("DELETE FROM focus_blocks WHERE id = '44444444-4444-4444-8444-444444444444'")
+        try Focus.record(ledger, try JSON.parse(detailed))
+        let kept = try data("list_unassigned_activity", #"{"start":"1970-01-01","end":"1970-01-02"}"#)["apps"].arrayValue?.first
+        check(kept?["top_titles"].arrayValue?.first?["title"] == .string("Acme launch plan")
+              && kept?["top_sites"].arrayValue?.first?["address"] == .string("https://docs.example.com/d/1"),
+              "kept titles and sites show up, without queries or fragments")
+        try Focus.setKeepDetails(ledger, false)
+        check(try ledger.query("SELECT * FROM focus_details").count == 2, "turning the setting off keeps what was saved")
+        check(try tool("delete_activity_details", "{}")["isError"] == .bool(true), "deleting needs a choice")
+        check(try data("delete_activity_details", #"{"ids":["44444444-4444-4444-8444-444444444444"]}"#)["deleted"].intValue == 2,
+              "kept titles of a block can be deleted")
+        try Focus.setKeepDetails(ledger, true)
+        try ledger.execute("DELETE FROM focus_blocks WHERE id = '44444444-4444-4444-8444-444444444444'")
+        try Focus.record(ledger, try JSON.parse(detailed))
+        check(try data("delete_activity_details", #"{"start":"1970-01-01","end":"1970-01-02"}"#)["deleted"].intValue == 2,
+              "kept titles of a period can be deleted")
+        try ledger.execute("DELETE FROM focus_blocks WHERE id = '44444444-4444-4444-8444-444444444444'")
+        try Focus.record(ledger, try JSON.parse(detailed))
+        check(try data("delete_activity_details", #"{"all":true}"#)["deleted"].intValue == 2
+              && (try ledger.query("SELECT * FROM focus_details").isEmpty), "all deletes everything kept")
+        _ = try data("assign_activity", #"{"ids":["11111111-1111-4111-8111-111111111111"],"project":"Site"}"#)
+        _ = try data("assign_activity", #"{"ids":["22222222-2222-4222-8222-222222222222"],"ignore":true}"#)
+        check(try data("list_unassigned_activity", "{}")["block_count"].intValue == 0, "assigned and ignored blocks leave the list")
+        let open = try tool("assign_activity", #"{"ids":["33333333-3333-4333-8333-333333333333"],"project":"Site"}"#)
+        check(open["structuredContent"]["error"]["code"] == .string("conflict"), "a block still being recorded is refused")
+        check(try tool("assign_activity", #"{"ids":[],"project":"Site"}"#)["isError"] == .bool(true), "assigning needs a block")
+        check(try data("set_chrome_profile_client", #"{"profile_id":"Profile 12","client":"Acme"}"#)["chrome_profile_clients"]["Profile 12"]
+              == .string("Acme"), "a Chrome profile links to a client")
+        check(try data("set_chrome_profile_client", #"{"profile_id":"Profile 12","client":""}"#)["chrome_profile_clients"]["Profile 12"]
+              .isNull, "an empty client removes the link")
+        check(try tool("set_chrome_profile_client", #"{"profile_id":"Profile 12","client":"Nobody"}"#)["isError"] == .bool(true),
+              "an unknown client is refused")
+        let slack = try data("set_slack_workspace_client", #"{"desktop_name":"Acme HQ","client":"Acme"}"#)["slack_workspace_clients"]
+        check(slack.arrayValue?.first?["desktop_name"] == .string("Acme HQ") && slack.arrayValue?.first?["client"] == .string("Acme"),
+              "a Slack workspace links to a client")
+        let slackID = slack.arrayValue?.first?["id"].stringValue ?? ""
+        check(try data("set_slack_workspace_client", #"{"id":"\#(slackID)","client":""}"#)["slack_workspace_clients"] == .array([]),
+              "an empty client removes the Slack link")
         var plain = MCP.Session(options: MCP.Options(databasePath: database, lockReason: { nil }))
         plain.initialized = true
         check(!plain.tools.contains { $0.toolset == "setup" }, "a read connection never gets the setup tools")
