@@ -346,8 +346,9 @@ struct DayCalendar: View {
             : review > 0 ? "\(duration(assigned)) assigned · \(duration(review)) to assign" : "\(duration(assigned)) assigned"
         // Known projects: one block per stretch of work. Everything else keeps its own consecutive grouping.
         let known = Self.projectSessions(automatic)
-        let rest = automatic.filter { $0.project == nil || $0.ignored }
-        var items = (known + sessions(rest)).filter { previewSource == nil || !$0[0].ignored }.map { rows in
+        // Group the rest over the full sequence, so a project block in between still ends the stretch.
+        let rest = sessions(automatic).filter { $0[0].project == nil || $0[0].ignored }
+        var items = (known + rest).filter { previewSource == nil || !$0[0].ignored }.map { rows in
             Item(id: rows[0].id, start: rows[0].startedAt, end: rows.map(\.endedAt).max() ?? rows[0].endedAt,
                  lane: 0, kind: rows.count == 1 ? .block(rows[0]) : .session(rows))
         }
