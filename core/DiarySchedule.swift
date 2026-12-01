@@ -52,6 +52,19 @@ enum DiarySchedule {
         server + "_" + routine.uuidString.lowercased().prefix(8)
     }
 
+    /// The name to register for the Diary connection that serves every project.
+    static let workspaceServer = server + "_all"
+
+    /// What to send an agent that has the all-projects Diary connection.
+    static func workspaceInstruction(server: String = workspaceServer) -> String {
+        """
+        Update my Daylanes Diary. Use the tools on the \(server) MCP server: call get_diary_tasks({}) and work \
+        through the list. For each daily task, follow that project's own brief and use only its folders, \
+        repository and sources for evidence; for each retrospective, write from what get_diary_retro_work returns. \
+        Repeat until get_diary_tasks is empty, then tell me what you wrote and any source you couldn't reach.
+        """
+    }
+
     /// The run's instruction. A manual connection is used when the person asks, so when nothing is due on the
     /// schedule it writes the latest workday instead of stopping.
     static func instruction(server: String = server, manual: Bool = false) -> String {

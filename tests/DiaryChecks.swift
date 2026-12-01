@@ -420,7 +420,8 @@ struct DiaryChecks {
                   && DiaryRetroStore.retro(db, project: nil, period: november)?.headline == "November",
                   "saving answers the request")
         try check(DiaryGuide.workspace(clock).contains("get_diary_tasks") && DiaryGuide.text(project: orchard, client: nil, brief: "B",
-                  channel: .mcp).contains("get_diary_retro_work"), "the guides explain retrospectives")
+                  channel: .mcp).contains("get_diary_retro_work")
+                  && DiarySchedule.workspaceInstruction().contains("get_diary_tasks({})"), "the guides explain retrospectives")
     }
 
     /// Connected, away and gone: what the Diary shows about its agent.

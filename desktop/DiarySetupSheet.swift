@@ -28,11 +28,14 @@ struct DiarySetupSheet: View {
     @State private var copied = false
     @State private var mode: Mode = .prompt
     @State private var editsBrief = false
+    @State private var allProjects = false
 
     init(database: String, projects: [Project], project: String?, didChange: @escaping (String) -> Void) {
         self.database = database
         self.projects = projects
         self.didChange = didChange
+        // Opened from the Diary showing all projects: offer the connection for every project.
+        _allProjects = State(initialValue: project == nil)
         _project = State(initialValue: project.flatMap { name in projects.contains { $0.name == name } ? name : nil }
                          ?? projects.first?.name ?? "")
     }
@@ -234,10 +237,15 @@ struct DiarySetupSheet: View {
 
     @ViewBuilder
     private var mcpSteps: some View {
-        step(1, "Choose the agent") {
+        step(1, "Choose the agent", allProjects
+             ? "One connection writes every project’s daily entry, each with its own brief, and the retrospectives for each project and for all projects combined."
+             : nil) {
             SheetSegments(selection: $routine.agent, options: DiaryAgent.allCases.map { ($0, $0.title) })
+            SheetSegments(selection: $allProjects, options: [(false, "This project"), (true, "All projects")])
         }
-        if let saved, let cli {
+        if allProjects, let cli {
+            workspaceSetup(cli: cli)
+        } else if let saved, let cli {
             manualSetup(saved, cli: cli)
         } else {
             step(2, "Create the connection", "Saves this brief and gives the project its own Diary connection.",
@@ -314,6 +322,22 @@ struct DiarySetupSheet: View {
              "Send this from any \(routine.agent.title) conversation that should write the diary. If no workday is due, it writes the latest one.",
              last: true) {
             copyRow(DiarySchedule.instruction(server: name, manual: true))
+        }
+    }
+
+    @ViewBuilder
+    private func workspaceSetup(cli: String) -> some View {
+        let name = DiarySchedule.workspaceServer
+        let command = AgentMCPCommand(executable: cli, database: database, diaryWorkspace: true)
+        let prefix = routine.agent == .codex ? "codex mcp add \(name)" : "claude mcp add --scope user --transport stdio \(name)"
+        step(2, "Register the connection",
+             "Run this once in Terminal. Projects with a saved diary are included; save a brief for each project first.") {
+            copyRow(command.registration(using: prefix))
+        }
+        step(3, "Ask for the diary",
+             "Send this from \(routine.agent.title), or make it a daily task there. The Diary shows the agent as connected while its session is open.",
+             last: true) {
+            copyRow(DiarySchedule.workspaceInstruction(server: name))
         }
     }
 
