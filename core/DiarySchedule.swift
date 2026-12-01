@@ -57,10 +57,10 @@ enum DiarySchedule {
     static func instruction(server: String = server, manual: Bool = false) -> String {
         let idle = manual
             ? "If data.work is null, nothing is due on the schedule: call get_diary_work({\"work_date\": data.latest_work_date}) and write that workday instead, once."
-            : "If data.work is null, stop: nothing is due."
+            : "If data.work is null, no workday is due: go straight to the retrospectives below."
         let scheduled = manual ? "" : " This is a scheduled run: don't set up another schedule."
         return """
-        Write the Daylanes Diary for this project. Use the two tools on the \(server) MCP server, and your other \
+        Write the Daylanes Diary for this project. Use the tools on the \(server) MCP server, and your other \
         connected sources (Git, GitHub, chats, calendar, notes) for evidence. Write summary, lists and section \
         text in light Markdown.\(scheduled)
 
@@ -226,9 +226,12 @@ enum DiarySchedule {
                     now: Date = .now) throws {
         let db = try Database.readOnly(database)
         let project = try DiaryStore.project(db, routine: id)
-        guard let routine = try DiaryStore.routine(db, project: project),
-              routine.agent == runner.agent,
-              let work = try DiaryStore.work(db, project: project, routine: routine, now: now) else { return }
+        guard let routine = try DiaryStore.routine(db, project: project), routine.agent == runner.agent else { return }
+        // A workday or a retrospective (due, or asked for with Write now) starts a run.
+        let work = try DiaryStore.work(db, project: project, routine: routine, now: now)
+        let retro = try DiaryRetroStore.nextWork(db, project: project, now: now)
+        guard work != nil || retro != nil else { return }
+        let started = DiaryClock.millis(now)
 
         if let recent = try lastAttempt(db, routine: id) {
             let age = now.timeIntervalSince1970 - recent.at
@@ -261,8 +264,15 @@ enum DiarySchedule {
             try process.run()
             process.waitUntilExit()
             try? handle?.close()
-            let saved = try DiaryStore.entry(db, project: project, day: work.day.iso)
-            let advanced = (saved?.revision ?? 0) > (work.draft?.revision ?? 0)
+            let advanced: Bool
+            if let work {
+                let saved = try DiaryStore.entry(db, project: project, day: work.day.iso)
+                advanced = (saved?.revision ?? 0) > (work.draft?.revision ?? 0)
+            } else if let retro {
+                advanced = (try DiaryRetroStore.retro(db, project: project, period: retro)?.writtenAt ?? 0) >= started
+            } else {
+                advanced = false
+            }
             let message = if process.terminationStatus != 0 {
                 "\(runner.agent.title) stopped with exit status \(process.terminationStatus). Open the run log for details."
             } else if !advanced {

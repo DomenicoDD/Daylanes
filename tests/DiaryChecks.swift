@@ -203,6 +203,13 @@ struct DiaryChecks {
         try DiarySchedule.run(database: path, id: routine.id, runner: runner, cli: cli, force: true,
                               now: clock.instant(thursday, at: 616))
         try check(FileManager.default.fileExists(atPath: marker.path), "Run now skips the pause")
+        try FileManager.default.removeItem(at: marker)
+        try DiaryRetroStore.request(db, project: project, period: try DiaryPeriod.parse("2025-11"))
+        try DiarySchedule.run(database: path, id: routine.id, runner: runner, cli: cli, force: true, now: cutoff)
+        try check(FileManager.default.fileExists(atPath: marker.path)
+                  && (try String(contentsOf: marker, encoding: .utf8)).contains("get_diary_retro_work"),
+                  "Write now on a retrospective starts a run even when no workday is due")
+        try db.execute("DELETE FROM diary_requests")
 
         let claude = DiarySchedule.Runner(agent: .claude, executable: fake.path, directory: root.path)
             .arguments(cli: cli, database: path, routine: routine.id)
