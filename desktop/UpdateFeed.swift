@@ -6,7 +6,8 @@ import Foundation
 /// {"version": "0.5.0", "released": "2026-12-01", "notes": "What changed, in a sentence or two.",
 ///  "page": "https://daylanes.app/download",
 ///  "downloads": {"arm64": "https://downloads.daylanes.app/Daylanes-0.5.0-arm64.dmg",
-///                "x86_64": "https://downloads.daylanes.app/Daylanes-0.5.0-x86_64.dmg"}}
+///                "x86_64": "https://downloads.daylanes.app/Daylanes-0.5.0-x86_64.dmg"},
+///  "sha256": {"arm64": "<shasum -a 256 of the arm64 DMG>", "x86_64": "<…>"}}
 /// ```
 struct UpdateFeed: Decodable, Equatable {
     var version: String
@@ -14,12 +15,25 @@ struct UpdateFeed: Decodable, Equatable {
     var notes: String?
     var page: URL?
     var downloads: [String: URL]?
+    /// SHA-256 of each DMG, by architecture. Optional; when present, the in-app install checks it.
+    var sha256: [String: String]?
 
     static let address = URL(string: "https://daylanes.app/updates/latest.json")!
 
     /// The installer for this Mac's architecture, or the download page when there isn't one.
     func download(for architecture: String) -> URL? {
         downloads?[architecture] ?? page
+    }
+
+    /// The DMG the app can install by itself. Unlike `download(for:)`, never the web page.
+    func installer(for architecture: String) -> URL? {
+        downloads?[architecture]
+    }
+
+    func checksum(for architecture: String) -> String? {
+        guard let value = sha256?[architecture]?.trimmingCharacters(in: .whitespaces), value.count == 64,
+              value.allSatisfy(\.isHexDigit) else { return nil }
+        return value.lowercased()
     }
 
     /// True when `version` is newer than `installed`. Versions compare number by number, so 0.10.0 is

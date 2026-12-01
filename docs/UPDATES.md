@@ -19,9 +19,36 @@ The request sends no install ID, licence key or usage data. The only identifying
 `User-Agent: Daylanes/<version>` header.
 
 When the feed names a newer version than `CFBundleShortVersionString`, an **Update available**
-pill appears at the bottom of the sidebar. Clicking it shows the notes and a **Download** button,
+pill appears at the bottom of the sidebar.
+
+## Installing in the app
+
+Official builds (`TRACKER_PAYMENTS`, Developer ID signed, running from a writable folder such as
+Applications) then update themselves (`desktop/UpdateInstaller.swift`):
+
+1. The DMG for this Mac's architecture downloads in the background into
+   `~/Library/Caches/com.domenicodidonna.tracker/Updates/<version>/`. The pill shows the progress.
+2. The app checks it: the SHA-256 from the feed when listed, then the app inside the image must be
+   signed by the **same Apple team** as the running copy with the same bundle ID, pass Gatekeeper
+   (`spctl`, so it must be notarized), be exactly the feed's version and be newer than this one.
+3. The pill reads **Restart to Update**. One click starts a small helper script and quits Daylanes;
+   the script waits for the app to exit, moves the old app aside, moves the new one into its place,
+   deletes the old one and opens Daylanes again. If the move fails, the old app is put back.
+
+Data, settings, the licence and the Keychain items live outside the app bundle, so they stay as they
+are. The bundle ID and signing team don't change, so macOS keeps the Accessibility permission.
+
+When the copy can't replace itself (opened from the DMG or Downloads, a folder it can't write to, or
+an ad hoc signed build), clicking the pill shows the notes, the reason and a **Download** button,
 which opens the DMG for this Mac's architecture (or `page` if that architecture has no DMG).
-Builds from source (no `TRACKER_PAYMENTS`) open the GitHub repository instead.
+**Check for Updates…** offers **Install and Restart**, which downloads straight away and restarts
+when ready. If anything fails, it offers the manual download instead.
+
+Builds from source (no `TRACKER_PAYMENTS`) never install anything; they open the GitHub repository.
+
+No extra signing key is needed: the Developer ID signature and notarization that every release
+already has are what the app checks. Copies older than the first version with this feature (0.4.6
+and earlier) still need one manual install to get it.
 
 Every licence includes all future updates, so the app never checks the licence before offering one.
 
@@ -36,11 +63,17 @@ Every licence includes all future updates, so the app never checks the licence b
   "downloads": {
     "arm64": "https://downloads.daylanes.app/Daylanes-0.4.1-arm64.dmg",
     "x86_64": "https://downloads.daylanes.app/Daylanes-0.4.1-x86_64.dmg"
+  },
+  "sha256": {
+    "arm64": "64 hex characters, printed by bin/release",
+    "x86_64": "…"
   }
 }
 ```
 
-Only `version` is required. Versions compare number by number (`0.10.0` is newer than `0.9.9`),
+Only `version` is required. Without a `downloads` entry for its architecture a copy can't install the
+update itself and offers `page` instead. `sha256` is optional but recommended; `bin/release` prints
+both lines. Versions compare number by number (`0.10.0` is newer than `0.9.9`),
 and anything after a hyphen is ignored.
 
 ## Publishing a release
@@ -52,9 +85,10 @@ and anything after a hyphen is ignored.
 
 Publish the feed only after the DMGs are reachable, or the Download button leads to a 404.
 
-## Later: one-click install
+## Why not Sparkle
 
-This check only tells people about a new version; they still drag the new app into Applications.
-For download, verify and relaunch inside the app, add Sparkle 2: an EdDSA key pair (private key in
-the Mac's Keychain), `Sparkle.framework` embedded and signed by `bin/release`, and an appcast next
-to the DMGs. Copies with this check would keep reading `latest.json`, so keep publishing it.
+Sparkle 2 would need an EdDSA key pair, an appcast and a framework embedded into a build that is
+compiled with plain `swiftc`. Daylanes isn't sandboxed, so replacing its own bundle needs none of
+Sparkle's helper services, and the Developer ID plus notarization checks give the same protection
+against a tampered download. Delta updates and installing into folders that need an admin password
+are what Sparkle would add.

@@ -61,4 +61,10 @@ spctl -a -vvv -t open --context context:primary-signature "$tracker_dmg"
 spctl -a -vvv "$tracker_app"
 mv -f "$tracker_dmg" "$tracker_final"
 rm -rf "$tracker_stage"
-shasum -a 256 "$tracker_final"
+tracker_sha=$(shasum -a 256 "$tracker_final" | awk '{ print $1 }')
+printf '%s  %s\n' "$tracker_sha" "$tracker_final"
+# The lines for site/updates/latest.json (docs/UPDATES.md). The app checks the checksum before it
+# installs the update by itself.
+printf '\nFor latest.json (version %s):\n' "$tracker_version"
+printf '  "downloads": {"%s": "https://downloads.daylanes.app/%s"}\n' "$tracker_arch" "$(basename "$tracker_final")"
+printf '  "sha256": {"%s": "%s"}\n' "$tracker_arch" "$tracker_sha"
