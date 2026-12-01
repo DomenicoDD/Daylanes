@@ -99,8 +99,9 @@ struct DiaryChecks {
         }
 
         var writer = session(routine)
-        try check(writer.tools.map(\.name) == ["get_diary_work", "submit_diary_entry"], "diary writer exposes only two tools")
-        try check(session(routine, access: .read).tools.map(\.name) == ["get_diary_work"], "read-only writer scope")
+        try check(writer.tools.map(\.name) == ["get_diary_work", "submit_diary_entry", "get_diary_retro_work", "submit_diary_retro"],
+                  "diary writer exposes the daily and retrospective tools only")
+        try check(session(routine, access: .read).tools.map(\.name) == ["get_diary_work", "get_diary_retro_work"], "read-only writer scope")
         try check(!session(nil).tools.contains { $0.toolset == "diary" }, "ordinary setup access cannot read prompts or write drafts")
         try check(try call("set_up_project", using: &writer)["error"]["code"].intValue == -32602, "diary cannot mutate the ledger")
         let requested: JSON = .object([("work_date", .string(tuesday.iso))])
@@ -273,7 +274,185 @@ struct DiaryChecks {
                   "late-cutoff entries move once to the day they end on, early ones stay")
 
         try workdayWindows(db, path: path, rome: rome)
+        try retrospectives(root: root, rome: rome)
+        try presence(root: root)
         print("Diary checks passed")
+    }
+
+    static func mcp(_ path: String, routine: UUID? = nil, workspace: Bool = false, access: MCP.Access = .write) -> MCP.Session {
+        var options = MCP.Options(databasePath: path, access: access, diaryRoutine: routine, lockReason: { nil })
+        options.diaryWorkspace = workspace
+        var session = MCP.Session(options: options)
+        let hello = """
+            {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"clientInfo":{"name":"claude-code","version":"9.9"}}}
+            """
+        _ = MCP.answer(hello, session: &session)
+        return session
+    }
+
+    static func tool(_ name: String, _ arguments: JSON = .object([]), using session: inout MCP.Session) throws -> JSON {
+        let request = JSON.object([("jsonrpc", .string("2.0")), ("id", .int(2)), ("method", .string("tools/call")),
+                                   ("params", .object([("name", .string(name)), ("arguments", arguments)]))])
+        return try JSON.parse(MCP.answer(request.pythonText(indent: nil), session: &session) ?? "{}")["result"]
+    }
+
+    /// Monthly, quarterly and yearly retrospectives: periods, what is due, what the writer reads, saving.
+    static func retrospectives(root: URL, rome: TimeZone) throws {
+        let november = try DiaryPeriod.parse("2025-11")
+        let fourth = try DiaryPeriod.parse("2025-Q4")
+        let year = try DiaryPeriod.parse("2025")
+        try check(november.label == "Nov 2025" && fourth.label == "Q4 2025" && year.key == "2025"
+                  && november.end == (try Day.parse("2025-12-01")) && fourth.first == (try Day.parse("2025-10-01"))
+                  && year.end == (try Day.parse("2026-01-01")) && fourth.parts.map(\.key) == ["2025-10", "2025-11", "2025-12"]
+                  && year.parts.count == 4 && DiaryPeriod(.quarter, containing: try Day.parse("2025-11-30")) == fourth
+                  && november < fourth && fourth < year && (try? DiaryPeriod.parse("2025-13")) == nil
+                  && (try? DiaryPeriod.parse("2025-Q5")) == nil, "periods parse, label, nest and order")
+
+        let path = root.appendingPathComponent("retros.sqlite3").path
+        let db = try Schema.open(path)
+        let clock = DiaryClock(zone: rome, cutoff: 0)
+        try DiaryStore.saveClock(db, clock)
+        let orchard = "Orchard"
+        let beacon = "Beacon"
+        try Store.createProject(db, name: orchard, client: "Example Gardens", kind: "billable", folder: nil)
+        try Store.createProject(db, name: beacon, client: "Example Studio", kind: "billable", folder: nil)
+        let routine = DiaryRoutine(firstDay: "2025-10-01")
+        try DiaryStore.saveRoutine(db, project: orchard, routine)
+        try DiaryStore.saveRoutine(db, project: beacon, DiaryRoutine(firstDay: "2025-10-01"))
+        let days = [(orchard, "2025-10-06"), (orchard, "2025-10-07"), (orchard, "2025-11-03"), (beacon, "2025-11-04")]
+        for (project, text) in days {
+            let day = try Day.parse(text)
+            try db.execute("INSERT INTO diary_entries (project, work_date, window, through, revision, content) VALUES (?, ?, ?, ?, 1, ?)",
+                           [project, text, try DiaryStore.encode(clock.window(day)), clock.window(day).end,
+                            try DiaryStore.encode(DiaryContent(headline: "\(project) on \(text)", summary: "Work."))])
+        }
+        let october = DiaryClock.millis(clock.instant(try Day.parse("2025-10-06"), at: 600))
+        try db.execute("""
+            INSERT INTO focus_blocks (id, app_id, app_name, started_at, ended_at, closed, project)
+            VALUES ('b1', 'app', 'App', ?, ?, 1, ?)
+            """, [october, october + 7_200_000, orchard])
+        try db.execute("INSERT INTO entries (id, kind, at, millis, project) VALUES ('r1', 'runtime', ?, ?, ?)",
+                       [october, 5_400_000, orchard])
+
+        let december = clock.instant(try Day.parse("2025-12-02"), at: 600)
+        try check(try DiaryRetroStore.due(db, project: orchard, now: december).map(\.key) == ["2025-10", "2025-11"]
+                  && DiaryRetroStore.due(db, project: beacon, now: december).map(\.key) == ["2025-11"]
+                  && DiaryRetroStore.due(db, project: nil, now: december).map(\.key) == ["2025-10", "2025-11"]
+                  && DiaryRetroStore.due(db, project: orchard, now: clock.instant(try Day.parse("2025-12-01"), at: 600)).map(\.key) == ["2025-10"],
+                  "a month is due once the day after it has passed, only where it has entries")
+        try check(try DiaryRetroStore.due(db, project: nil, now: clock.instant(try Day.parse("2026-01-05"), at: 600)).map(\.key)
+                  == ["2025-10", "2025-11", "2025-Q4", "2025"], "months come before the quarter and year they close")
+
+        // A retrospective written during its month is in progress and comes due again once the month ends.
+        let mid = clock.instant(try Day.parse("2025-11-15"), at: 600)
+        let draft = DiaryRetroContent(headline: "Halfway", summary: "Half a month.")
+        _ = try db.transaction { try DiaryRetroStore.submit(db, project: orchard, period: november, revision: 0, content: draft, now: mid) }
+        try check(try DiaryRetroStore.retro(db, project: orchard, period: november)?.complete == false
+                  && DiaryRetroStore.due(db, project: orchard, now: december).map(\.key) == ["2025-10", "2025-11"],
+                  "an in-progress retrospective is written again after its period")
+        let stats = try DiaryRetroStore.stats(db, project: orchard, period: try DiaryPeriod.parse("2025-10"))
+        try check(stats["active_days"].intValue == 2 && stats["your_hours"] == .double(2) && stats["agent_hours"] == .double(1.5),
+                  "stats count active days, your hours and agent run time")
+
+        // Over MCP: a project's Diary connection writes that project's retrospectives.
+        var writer = mcp(path, routine: routine.id)
+        try check(mcp(path, routine: routine.id, access: .read).tools.map(\.name) == ["get_diary_work", "get_diary_retro_work"],
+                  "a read-only Diary connection cannot save retrospectives")
+        let work = try tool("get_diary_retro_work", using: &writer)["structuredContent"]["data"]
+        try check(work["work"]["period"].stringValue == "2025-10" && work["scope"]["project"].stringValue == orchard
+                  && work["brief"].stringValue == DiaryRetroStore.briefTemplate
+                  && work["work"]["inputs"]["entries"].arrayValue?.count == 2
+                  && work["work"]["inputs"]["entries"].arrayValue?.first?["details"].arrayValue != nil
+                  && work["work"]["stats"]["entries"].intValue == 2 && work["work"]["in_progress"].boolValue == false,
+                  "the writer gets the oldest due month with its entries, stats and brief")
+        let entry: JSON = try JSON.parse("""
+            {"headline": "Orchard fixtures shipped", "summary": "October closed the fixture work.",
+             "highlights": "- **Fixtures** shipped", "sources": [{"title": "PR", "url": "https://example.com/pr/1"}]}
+            """)
+        let saved = try tool("submit_diary_retro", .object([("period", .string("2025-10")), ("revision", .int(0)), ("entry", entry)]),
+                             using: &writer)["structuredContent"]["data"]
+        try check(saved["changed"].boolValue == true && saved["in_progress"].boolValue == false && saved["revision"].intValue == 1,
+                  "a finished month is saved as complete")
+        let stale = try tool("submit_diary_retro", .object([("period", .string("2025-10")), ("revision", .int(0)),
+                                                             ("entry", .object([("headline", .string("Other")), ("summary", .string("Other."))]))]),
+                             using: &writer)
+        try check(stale["isError"].boolValue == true && stale["structuredContent"]["error"]["code"].stringValue == "conflict",
+                  "a stale revision is refused")
+        try check(try tool("get_diary_retro_work", .object([("project", .string(beacon))]), using: &writer)["isError"].boolValue == true,
+                  "a project's connection cannot reach another project")
+        try check(try tool("get_diary_retro_work", using: &writer)["structuredContent"]["data"]["work"]["period"].stringValue == "2025-11",
+                  "the next due month follows")
+
+        // The connection for every project lists the work, and writes all projects combined.
+        var workspace = mcp(path, workspace: true)
+        try check(workspace.tools.map(\.name) == ["get_diary_tasks", "get_diary_work", "submit_diary_entry",
+                                                   "get_diary_retro_work", "submit_diary_retro"]
+                  && mcp(path, workspace: true, access: .read).tools.map(\.name) == ["get_diary_tasks", "get_diary_work", "get_diary_retro_work"],
+                  "the all-projects connection offers the task list and both kinds of tools")
+        let tasks = try tool("get_diary_tasks", using: &workspace)["structuredContent"]["data"]["tasks"].arrayValue ?? []
+        let retros = tasks.filter { $0["type"].stringValue == "retro" }
+        try check(retros.contains { $0["project"].isNull && $0["period"].stringValue == "2025-10" }
+                  && retros.contains { $0["project"].stringValue == beacon && $0["period"].stringValue == "2025-11" }
+                  && !retros.contains { $0["project"].stringValue == orchard && $0["period"].stringValue == "2025-10" }
+                  && retros.last?["project"].isNull == true,
+                  "tasks list each project's retrospectives, then all projects")
+        let combined = try tool("get_diary_retro_work", .object([("period", .string("2025-10"))]), using: &workspace)["structuredContent"]["data"]
+        try check(combined["scope"]["project"].isNull && combined["work"]["inputs"]["project_retros"].arrayValue?.first?["headline"].stringValue == "Orchard fixtures shipped"
+                  && combined["work"]["stats"]["by_project"].arrayValue?.count == 1,
+                  "all projects build on each project's retrospective")
+        let daily = try tool("get_diary_work", .object([("routine_id", .string(routine.id.uuidString)), ("work_date", .string("2025-10-06"))]),
+                             using: &workspace)["structuredContent"]["data"]
+        try check(daily["project"]["name"].stringValue == orchard && daily["brief"].stringValue == routine.brief,
+                  "the all-projects connection reads each project's daily brief")
+        try DiaryRetroStore.request(db, project: nil, period: november)
+        try check(try DiaryRetroStore.nextWork(db, project: nil, now: december) == november, "a request goes first")
+        _ = try tool("submit_diary_retro", .object([("period", .string("2025-11")), ("revision", .int(0)),
+                                                    ("entry", .object([("headline", .string("November")), ("summary", .string("All of it."))]))]),
+                     using: &workspace)
+        try check(try DiaryRetroStore.requests(db, project: nil).isEmpty
+                  && DiaryRetroStore.retro(db, project: nil, period: november)?.headline == "November",
+                  "saving answers the request")
+        try check(DiaryGuide.workspace(clock).contains("get_diary_tasks") && DiaryGuide.text(project: orchard, client: nil, brief: "B",
+                  channel: .mcp).contains("get_diary_retro_work"), "the guides explain retrospectives")
+    }
+
+    /// Connected, away and gone: what the Diary shows about its agent.
+    static func presence(root: URL) throws {
+        let path = root.appendingPathComponent("presence.sqlite3").path
+        let db = try Schema.open(path)
+        try Store.createProject(db, name: "Orchard", client: "Example Gardens", kind: "billable", folder: nil)
+        let routine = DiaryRoutine(firstDay: "2025-10-01")
+        try DiaryStore.saveRoutine(db, project: "Orchard", routine)
+        try check(try AgentPresence.status(db, project: "Orchard") == .never, "nothing has connected yet")
+
+        var session = mcp(path, routine: routine.id)
+        let mine = try AgentPresence.connections(db, project: "Orchard")
+        try check(mine.count == 1 && mine[0].client == "claude-code" && mine[0].kind == .diary && mine[0].project == "Orchard",
+                  "initialize records the agent and its project")
+        guard case .connected = try AgentPresence.status(db, project: "Orchard") else {
+            throw EngineError.invalid("A fresh connection is connected")
+        }
+        try check(try AgentPresence.status(db, project: nil) == .never, "a project's connection doesn't count for all projects")
+        let later = Date().addingTimeInterval(120)
+        try check(try AgentPresence.status(db, project: "Orchard", now: later) == .never, "a silent connection goes stale")
+        _ = try tool("get_diary_work", using: &session)
+        guard case let .away(worked, _) = try AgentPresence.status(db, project: "Orchard", now: later), worked > 0 else {
+            throw EngineError.invalid("An agent that checked in for work shows when it last did")
+        }
+        try AgentPresence.close(db, id: session.connectionID)
+        guard case .away = try AgentPresence.status(db, project: "Orchard") else {
+            throw EngineError.invalid("A closed connection is no longer connected")
+        }
+        _ = mcp(path, workspace: true)
+        guard case let .connected(all) = try AgentPresence.status(db, project: nil), all.kind == .workspace,
+              case .connected = try AgentPresence.status(db, project: "Orchard") else {
+            throw EngineError.invalid("The all-projects connection counts everywhere")
+        }
+        let heartbeat = AgentPresence.Heartbeat(path: path, id: session.connectionID, interval: 0.05)
+        Thread.sleep(forTimeInterval: 0.3)
+        heartbeat.stop()
+        let closed = try AgentPresence.connections(db, project: "Orchard").first { $0.id == session.connectionID }
+        try check(closed?.closedAt != nil, "the heartbeat closes the connection when the agent leaves")
     }
 
     /// A date always maps to its own window, writing one date leaves the others alone, and gaps are due.

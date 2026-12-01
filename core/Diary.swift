@@ -94,6 +94,8 @@ struct DiaryRoutine: Codable, Equatable, Sendable {
     /// nil makes the completed day due at the cutoff.
     var runMinute: Int?
     var firstDay: String
+    /// The project's own brief for its monthly, quarterly and yearly retrospectives; nil uses the default.
+    var retroBrief: String?
 }
 
 struct DiarySource: Codable, Equatable, Hashable, Sendable {

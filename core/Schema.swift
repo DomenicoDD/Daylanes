@@ -128,6 +128,22 @@ CREATE TABLE IF NOT EXISTS diary_entries (
     PRIMARY KEY (project, work_date)
 );
 CREATE INDEX IF NOT EXISTS diary_entries_work_date ON diary_entries(work_date);
+CREATE TABLE IF NOT EXISTS diary_retros (
+    project TEXT REFERENCES projects(name) ON UPDATE CASCADE ON DELETE CASCADE,
+    period TEXT NOT NULL, revision INTEGER NOT NULL, content TEXT NOT NULL, edits TEXT NOT NULL DEFAULT '{}',
+    written_at INTEGER NOT NULL, complete INTEGER NOT NULL DEFAULT 0 CHECK (complete IN (0, 1))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS diary_retros_scope ON diary_retros(ifnull(project, ''), period);
+CREATE TABLE IF NOT EXISTS diary_requests (
+    project TEXT REFERENCES projects(name) ON UPDATE CASCADE ON DELETE CASCADE,
+    target TEXT NOT NULL, requested_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS agent_connections (
+    id TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK (kind IN ('general', 'diary', 'workspace')),
+    project TEXT REFERENCES projects(name) ON UPDATE CASCADE ON DELETE CASCADE,
+    client TEXT, client_version TEXT, pid INTEGER NOT NULL, started_at INTEGER NOT NULL,
+    seen_at INTEGER NOT NULL, worked_at INTEGER, closed_at INTEGER
+);
 """
 
     /// Entry columns in insert order (Python's `ENTRY_FIELDS`).

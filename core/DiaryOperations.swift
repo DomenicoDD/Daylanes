@@ -68,7 +68,84 @@ enum DiaryOperations {
                 ("early", .bool(saved?.early ?? true)), ("revision", .int(Int64(saved?.revision ?? 0))),
             ])
         },
+        EngineOperation(name: "get_diary_retro_work", summary: "Get the next Diary retrospective to write.", effect: .read) { json, db, _ in
+            let params = Params(json)
+            let scope = try retroScope(db, params)
+            let clock = try DiaryStore.clock(db)
+            let today = clock.workday(.now)
+            let period = try params.string("period").map(DiaryPeriod.parse) ?? DiaryRetroStore.nextWork(db, project: scope)
+            var work: JSON = .null
+            if let period {
+                guard period.first <= today else { throw EngineError.invalid("This period has not started yet.") }
+                let draft = try DiaryRetroStore.retro(db, project: scope, period: period)
+                work = .object([
+                    ("period", .string(period.key)), ("kind", .string(period.kind.rawValue)), ("label", .string(period.label)),
+                    ("from", .string(period.first.iso)), ("to_exclusive", .string(period.end.iso)),
+                    ("in_progress", .bool(!DiaryRetroStore.ended(period, clock: clock, now: .now))),
+                    ("revision", .int(Int64(draft?.revision ?? 0))),
+                    ("draft", try draft.map { saved -> JSON in
+                        .object([("entry", try jsonValue(saved.content)), ("user_edits", try jsonValue(saved.edits))])
+                    } ?? .null),
+                    ("stats", try DiaryRetroStore.stats(db, project: scope, period: period)),
+                    ("inputs", try DiaryRetroStore.inputs(db, project: scope, period: period)),
+                ])
+            }
+            let current = DiaryPeriod.Kind.allCases.map { JSON.string(DiaryPeriod($0, containing: today).key) }
+            return .object([("scope", try scopeJSON(db, scope)), ("brief", .string(try DiaryRetroStore.brief(db, project: scope))),
+                            ("work", work), ("current_periods", period == nil ? .array(current) : .null)])
+        },
+        EngineOperation(name: "submit_diary_retro", summary: "Save a Diary retrospective.", effect: .reversible) { json, db, _ in
+            let params = Params(json)
+            let scope = try retroScope(db, params)
+            let period = try DiaryPeriod.parse(params.required("period"))
+            guard let revision = try params.int("revision") else {
+                throw EngineError.invalid("Copy the revision returned by get_diary_retro_work.")
+            }
+            let content: DiaryRetroContent = try payload(json["entry"], name: "entry")
+            let changed = try DiaryRetroStore.submit(db, project: scope, period: period, revision: revision, content: content)
+            let saved = try DiaryRetroStore.retro(db, project: scope, period: period)
+            return .object([("scope", try scopeJSON(db, scope)), ("period", .string(period.key)), ("changed", .bool(changed)),
+                            ("in_progress", .bool(!(saved?.complete ?? false))), ("revision", .int(Int64(saved?.revision ?? 0)))])
+        },
+        EngineOperation(name: "get_diary_tasks", summary: "List the Diary work that is due for every project.", effect: .read) { _, db, _ in
+            var tasks: [JSON] = []
+            let routines = try db.query("SELECT project, id FROM diary_routines ORDER BY project COLLATE NOCASE, project")
+            for row in routines {
+                guard let project = row["project"].string, let id = row["id"].string,
+                      let routine = try DiaryStore.routine(db, project: project),
+                      let work = try DiaryStore.work(db, project: project, routine: routine) else { continue }
+                tasks.append(.object([("type", .string("daily")), ("routine_id", .string(id.lowercased())),
+                                      ("project", .string(project)), ("work_date", .string(work.day.iso))]))
+            }
+            // Projects' retrospectives first, so the one for all projects can build on them.
+            let scopes: [String?] = routines.map { row -> String? in row["project"].string } + [nil]
+            for scope in scopes {
+                let requested = try DiaryRetroStore.requests(db, project: scope)
+                let due = try DiaryRetroStore.due(db, project: scope).filter { !requested.contains($0) }
+                for period in requested + due {
+                    tasks.append(.object([("type", .string("retro")), ("project", .optional(scope)),
+                                          ("period", .string(period.key)), ("requested", .bool(requested.contains(period)))]))
+                }
+            }
+            return .object([("tasks", .array(tasks)), ("diaries", try DiaryCLI.list(db))])
+        },
     ]
+
+    /// The retrospective's project: the connection's own, the one asked for, or nil for all projects.
+    private static func retroScope(_ db: Database, _ params: Params) throws -> String? {
+        if params.has("routine_id") { return try project(db, params) }
+        guard let name = try params.string("project") else { return nil }
+        guard try db.first("SELECT 1 FROM projects WHERE name = ?", [name]) != nil else {
+            throw EngineError.notFound("No project named \(name).")
+        }
+        return name
+    }
+
+    private static func scopeJSON(_ db: Database, _ project: String?) throws -> JSON {
+        guard let project else { return .object([("project", .null), ("name", .string("All projects"))]) }
+        return .object([("project", .string(project)), ("name", .string(project)),
+                        ("client", try Store.project(db, project)["client"].json)])
+    }
 
     private static func project(_ db: Database, _ params: Params) throws -> String {
         guard let id = UUID(uuidString: try params.required("routine_id")) else {
@@ -137,4 +214,56 @@ enum DiaryOperations {
                 ], required: ["work_date", "window", "through", "revision", "entry"],
                 operation: "submit_diary_entry", toolset: "diary"),
     ]
+
+    private static let periodArgument = MCPTools.string("A period such as 2026-11, 2026-Q4 or 2026. Omit it to get the oldest one due.")
+
+    static let retroTools = [
+        MCPTool(name: "get_diary_retro_work", title: "Get the next Diary retrospective",
+                description: "Read the oldest monthly, quarterly or yearly retrospective that is due (or one the person asked for), with the period's diary entries or shorter retrospectives, stats Daylanes computed, the brief and any saved draft. If work is null, none is due.",
+                properties: [("period", periodArgument)],
+                operation: "get_diary_retro_work", toolset: "diary"),
+        MCPTool(name: "submit_diary_retro", title: "Save a Diary retrospective",
+                description: "Save the retrospective for the period. Copy period and revision from get_diary_retro_work. User edits are retained.",
+                properties: [
+                    ("period", MCPTools.string("The returned period.")),
+                    ("revision", MCPTools.integer("The returned revision, or zero for a new retrospective.")),
+                    ("entry", object([
+                        ("headline", MCPTools.string("The one or two outcomes that defined the period, plain text.")),
+                        ("summary", MCPTools.string("How the period unfolded, in three to five sentences of light Markdown.")),
+                        ("highlights", MCPTools.string("Key outcomes and why they mattered, as Markdown bullets.")),
+                        ("shipped", MCPTools.string("What was released or merged, as Markdown bullets with links.")),
+                        ("still_open", MCPTools.string("Work that carried over and what it waits on, as Markdown bullets.")),
+                        ("looking_ahead", MCPTools.string("Up to three priorities for the next period, as Markdown bullets.")),
+                        ("sections", array(object([
+                            ("title", MCPTools.string("A section title the brief asks for.")),
+                            ("text", MCPTools.string("The section's text in light Markdown.")),
+                            ("sources", sources),
+                        ], required: ["title", "text"]))),
+                        ("sources", sources),
+                    ], required: ["headline", "summary"])),
+                ], required: ["period", "revision", "entry"],
+                operation: "submit_diary_retro", toolset: "diary"),
+    ]
+
+    /// The tools of the Diary connection for every project: a task list, then the daily and retrospective
+    /// tools with the project named on each call.
+    static var workspaceTools: [MCPTool] {
+        let routine = ("routine_id", MCPTools.string("The diary's routine_id from get_diary_tasks."))
+        let project = ("project", MCPTools.string("The project's name from get_diary_tasks. Omit it for all projects combined."))
+        let tasks = MCPTool(name: "get_diary_tasks", title: "List the Diary work due",
+                            description: "List what is due for every project: daily entries (each with its routine_id) and retrospectives (per project, then all projects combined, with project null), plus every diary with its folders. Work through them in order.",
+                            operation: "get_diary_tasks", toolset: "diary")
+        let daily = tools.map { tool -> MCPTool in
+            var tool = tool
+            tool.properties.insert(routine, at: 0)
+            tool.required.insert("routine_id", at: 0)
+            return tool
+        }
+        let retros = retroTools.map { tool -> MCPTool in
+            var tool = tool
+            tool.properties.insert(project, at: 0)
+            return tool
+        }
+        return [tasks] + daily + retros
+    }
 }

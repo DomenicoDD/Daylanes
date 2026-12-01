@@ -28,7 +28,7 @@ enum DiarySchedule {
                 ]))]))])
                 // A print run can't ask for permission, so allow the read-only evidence it needs: the folder, Git
                 // history and GitHub. Other connectors follow the person's own Claude Code permission settings.
-                let tools = ["get_diary_work", "submit_diary_entry"].map { "mcp__\(DiarySchedule.server)__\($0)" }
+                let tools = ["get_diary_work", "submit_diary_entry", "get_diary_retro_work", "submit_diary_retro"].map { "mcp__\(DiarySchedule.server)__\($0)" }
                     + DiarySchedule.claudeEvidenceTools
                 return ["--print", "--mcp-config", config.pythonText(indent: nil),
                         "--allowedTools", tools.joined(separator: ","), "--", prompt]
@@ -76,7 +76,10 @@ enum DiarySchedule {
         entry so the schedule can move on.
 
         After saving, call get_diary_work({}) again to catch up on missed workdays, up to seven entries per run, \
-        and stop when data.work is null. \
+        until data.work is null. \
+        Then call get_diary_retro_work({}). If data.work is not null, write that retrospective from data.work.inputs \
+        and data.work.stats as data.brief asks, and save it with submit_diary_retro, copying period and revision. \
+        Repeat up to three times, and stop when data.work is null. \
         If a required source is inaccessible or a submission fails, stop and say what needs attention.
         """
     }
