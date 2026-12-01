@@ -4,21 +4,47 @@ import SwiftUI
 /// Looks for a newer Daylanes on daylanes.app: shortly after launch, then every six hours while the
 /// app runs, and whenever someone chooses Check for Updates… in the app menu. The request carries no
 /// install ID or licence key. A newer version shows a small notice at the bottom of the sidebar.
+///
+/// Official builds then download and check the new version in the background (UpdateInstaller). Once
+/// it is ready, the notice reads Restart to Update: one click quits Daylanes, swaps in the new app and
+/// reopens it.
 @MainActor
 final class UpdateChecker: ObservableObject {
     static let shared = UpdateChecker()
 
+    enum InstallState: Equatable {
+        case idle
+        case downloading(Double)
+        case preparing
+        case ready(URL)
+        case failed(String)
+    }
+
     /// The newer version, when there is one.
     @Published private(set) var available: UpdateFeed?
     @Published private(set) var checking = false
+    @Published private(set) var install: InstallState = .idle
 
     private var started = false
     /// The request under way, shared so a manual check during a background one still gets an answer.
     private var inFlight: Task<UpdateFeed?, Error>?
+    private var preparing: Task<Void, Never>?
+    /// Set by Install and Restart in the update alert: restart as soon as the download is checked.
+    private var restartWhenReady = false
+    private var readyVersion: String?
     private let interval: TimeInterval = 6 * 3600
 
     var installedVersion: String {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
+    }
+
+    /// Why this copy can't update itself (a build from source, or not in Applications), or nil.
+    var installProblem: String? {
+        #if TRACKER_PAYMENTS
+        UpdateInstaller.replacementProblem()
+        #else
+        "Builds from source update from source."
+        #endif
     }
 
     func start() {
@@ -54,12 +80,37 @@ final class UpdateChecker: ObservableObject {
         }
     }
 
-    /// The sidebar notice: explains what's new and offers the download.
+    /// The sidebar notice. Restarts straight away once the update is ready; otherwise explains what's
+    /// new and offers to install it (or to download it, for a copy that can't update itself).
+    func noticeClicked(_ feed: UpdateFeed) {
+        if case .ready = install { restartToUpdate() } else { show(feed) }
+    }
+
     func show(_ feed: UpdateFeed) {
         let alert = NSAlert()
         alert.messageText = "Daylanes \(feed.version) is available"
         var text = "You have \(installedVersion)."
         if let notes = feed.notes, !notes.isEmpty { text += "\n\n" + notes }
+        let problem = installProblem
+        if problem == nil, feed.installer(for: UpdateFeed.currentArchitecture) != nil {
+            if case .failed(let reason) = install { text += "\n\nThe last attempt failed: \(reason)" }
+            text += "\n\nDaylanes will quit, update itself and open again. Your data and licence stay as they are."
+            alert.informativeText = text
+            alert.addButton(withTitle: isReady ? "Restart to Update" : "Install and Restart")
+            alert.addButton(withTitle: "Later")
+            NSApp.activate()
+            guard alert.runModal() == .alertFirstButtonReturn else { return }
+            if isReady {
+                restartToUpdate()
+            } else {
+                restartWhenReady = true
+                prepare(feed)
+            }
+            return
+        }
+        #if TRACKER_PAYMENTS
+        if let problem { text += "\n\n" + problem }
+        #endif
         text += "\n\nDownload it, open the installer and drag Daylanes into Applications to replace this copy. Your data and licence stay as they are."
         alert.informativeText = text
         alert.addButton(withTitle: "Download")
@@ -76,6 +127,69 @@ final class UpdateChecker: ObservableObject {
         let link = URL(string: "https://github.com/DomenicoDD/Daylanes")
         #endif
         if let link { NSWorkspace.shared.open(link) }
+    }
+
+    private var isReady: Bool {
+        if case .ready = install { return true }
+        return false
+    }
+
+    /// Downloads and checks `feed` in the background, unless that is already done or under way. A
+    /// failed attempt is tried again at the next check, or when someone picks Install and Restart.
+    private func prepare(_ feed: UpdateFeed) {
+        guard installProblem == nil, feed.installer(for: UpdateFeed.currentArchitecture) != nil else { return }
+        if isReady, readyVersion == feed.version {
+            if restartWhenReady { restartToUpdate() }
+            return
+        }
+        guard preparing == nil else { return }
+        install = .downloading(0)
+        preparing = Task {
+            do {
+                let app = try await UpdateInstaller.prepare(feed) { fraction in
+                    Task { @MainActor in
+                        guard case .downloading = UpdateChecker.shared.install else { return }
+                        UpdateChecker.shared.install = fraction >= 1 ? .preparing : .downloading(fraction)
+                    }
+                }
+                install = .ready(app)
+                readyVersion = feed.version
+                preparing = nil
+                if restartWhenReady { restartToUpdate() }
+            } catch {
+                install = .failed(error.localizedDescription)
+                preparing = nil
+                if restartWhenReady {
+                    restartWhenReady = false
+                    let alert = NSAlert()
+                    alert.alertStyle = .warning
+                    alert.messageText = "Daylanes couldn't update itself"
+                    alert.informativeText = "\(error.localizedDescription)\n\nYou can download the new version and install it by hand instead."
+                    alert.addButton(withTitle: "Download")
+                    alert.addButton(withTitle: "Cancel")
+                    NSApp.activate()
+                    if alert.runModal() == .alertFirstButtonReturn { download(feed) }
+                }
+            }
+        }
+    }
+
+    /// Quits Daylanes; a helper swaps in the new version and opens it again.
+    func restartToUpdate() {
+        guard case .ready(let app) = install else { return }
+        restartWhenReady = false
+        do {
+            try UpdateInstaller.scheduleSwap(of: app)
+            NSApp.terminate(nil)
+        } catch {
+            install = .failed(error.localizedDescription)
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = "Daylanes couldn't update itself"
+            alert.informativeText = error.localizedDescription
+            NSApp.activate()
+            alert.runModal()
+        }
     }
 
     /// Downloads the feed and returns it when it names a newer version than this one. A call made
@@ -102,6 +216,7 @@ final class UpdateChecker: ObservableObject {
         }
         let feed = try JSONDecoder().decode(UpdateFeed.self, from: data)
         available = UpdateFeed.isNewer(feed.version, than: installedVersion) ? feed : nil
+        if let available { prepare(available) }
         return available
     }
 }
@@ -115,19 +230,19 @@ struct UpdateCommands: Commands {
     }
 }
 
-/// A small pill for the bottom of the sidebar, shown only when a newer version exists.
+/// A small pill for the bottom of the sidebar, shown only when a newer version exists. While the new
+/// version downloads it shows the progress; once it is checked it reads Restart to Update.
 struct UpdateAvailableNotice: View {
     @ObservedObject private var updates = UpdateChecker.shared
 
     var body: some View {
         if let feed = updates.available {
             Button {
-                updates.show(feed)
+                updates.noticeClicked(feed)
             } label: {
                 HStack(spacing: 7) {
-                    Image(systemName: "arrow.down.circle.fill")
-                        .foregroundStyle(Theme.accent)
-                    Text("Update available")
+                    icon
+                    Text(title)
                         .foregroundStyle(Color.white.opacity(0.9))
                     Spacer(minLength: 4)
                     Text(feed.version)
@@ -141,8 +256,41 @@ struct UpdateAvailableNotice: View {
                 .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
             }
             .buttonStyle(.plain)
-            .help("Daylanes \(feed.version) is available. Click to see what's new and download it.")
-            .accessibilityLabel("Update available: Daylanes \(feed.version)")
+            .help(help(feed))
+            .accessibilityLabel("\(title): Daylanes \(feed.version)")
+        }
+    }
+
+    private var title: String {
+        switch updates.install {
+        case .ready: "Restart to Update"
+        case .downloading(let fraction) where fraction > 0: "Downloading \(Int(fraction * 100))%"
+        case .downloading, .preparing: "Getting update…"
+        case .idle, .failed: "Update available"
+        }
+    }
+
+    @ViewBuilder private var icon: some View {
+        switch updates.install {
+        case .downloading(let fraction) where fraction > 0:
+            ProgressView(value: fraction)
+                .progressViewStyle(.circular)
+                .controlSize(.mini)
+                .tint(Theme.accent)
+        case .downloading, .preparing:
+            ProgressView().controlSize(.mini)
+        case .ready:
+            Image(systemName: "arrow.clockwise.circle.fill").foregroundStyle(Theme.accent)
+        case .idle, .failed:
+            Image(systemName: "arrow.down.circle.fill").foregroundStyle(Theme.accent)
+        }
+    }
+
+    private func help(_ feed: UpdateFeed) -> String {
+        switch updates.install {
+        case .ready: "Daylanes \(feed.version) is ready. Click to quit, update and reopen Daylanes."
+        case .downloading, .preparing: "Downloading Daylanes \(feed.version). Click to see what's new."
+        case .idle, .failed: "Daylanes \(feed.version) is available. Click to see what's new and install it."
         }
     }
 }
