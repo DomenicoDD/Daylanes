@@ -38,7 +38,8 @@ enum DiaryGuide {
         return """
             Workdays end at \(cutoff) (\(clock.zone.identifier)). Each one is named after the calendar day it \
             mostly covers: \(naming). A workday is due once it has ended, so a run just before \(cutoff) writes \
-            the previous workday, not the one in progress.
+            the previous workday, not the one in progress. Monday to Friday are due, including any missed \
+            weekday after the oldest saved entry; write a weekend day only when asked, with its date.
             """
     }
 
