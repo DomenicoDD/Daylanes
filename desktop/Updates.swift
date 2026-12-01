@@ -83,7 +83,7 @@ final class UpdateChecker: ObservableObject {
     /// The sidebar notice. Restarts straight away once the update is ready; otherwise explains what's
     /// new and offers to install it (or to download it, for a copy that can't update itself).
     func noticeClicked(_ feed: UpdateFeed) {
-        if case .ready = install { restartToUpdate() } else { show(feed) }
+        if isReady { restartToUpdate() } else { show(feed) }
     }
 
     func show(_ feed: UpdateFeed) {
@@ -129,8 +129,9 @@ final class UpdateChecker: ObservableObject {
         if let link { NSWorkspace.shared.open(link) }
     }
 
+    /// True only when the checked download is the version the feed currently offers.
     private var isReady: Bool {
-        if case .ready = install { return true }
+        if case .ready = install, readyVersion == available?.version { return true }
         return false
     }
 
@@ -152,9 +153,15 @@ final class UpdateChecker: ObservableObject {
                         UpdateChecker.shared.install = fraction >= 1 ? .preparing : .downloading(fraction)
                     }
                 }
+                preparing = nil
+                // A newer version may have appeared while this one downloaded: get that one instead.
+                if let latest = available, latest.version != feed.version {
+                    install = .idle
+                    prepare(latest)
+                    return
+                }
                 install = .ready(app)
                 readyVersion = feed.version
-                preparing = nil
                 if restartWhenReady { restartToUpdate() }
             } catch {
                 install = .failed(error.localizedDescription)
@@ -176,7 +183,7 @@ final class UpdateChecker: ObservableObject {
 
     /// Quits Daylanes; a helper swaps in the new version and opens it again.
     func restartToUpdate() {
-        guard case .ready(let app) = install else { return }
+        guard isReady, case .ready(let app) = install else { return }
         restartWhenReady = false
         do {
             try UpdateInstaller.scheduleSwap(of: app)
