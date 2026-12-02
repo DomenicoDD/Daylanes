@@ -136,8 +136,8 @@ struct FocusSessionChecks {
                                              (title: "Build workspace right panel", project: "Cyberwave"),
                                              (title: "Shared name", project: "A"), (title: "Shared name", project: "B")])
         assert(threads == ["Assess CryptoScreen Hardening": "Privacy Screen", "Build workspace right panel": "Cyberwave"])
-        let codexRule = CodexThreads.rule(title: "Assess CryptoScreen Hardening", projects: threads)
-        assert(codexRule?.project == "Privacy Screen" && codexRule?.appID == CodexThreads.appID && codexRule?.field == "window")
+        let threadRule = CodexThreads.rule(title: "Assess CryptoScreen Hardening", projects: threads)
+        assert(threadRule?.project == "Privacy Screen" && threadRule?.appID == CodexThreads.appID && threadRule?.field == "window")
         assert(CodexThreads.rule(title: "Build workspace…", projects: threads)?.project == "Cyberwave")
         assert(CodexThreads.rule(title: "ChatGPT", projects: threads) == nil)
         assert(CodexThreads.rule(title: "Shared name", projects: threads) == nil)
