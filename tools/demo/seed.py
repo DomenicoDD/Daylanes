@@ -285,6 +285,12 @@ def seed_activity(con, home, zone, today, now):
     con.executemany("INSERT INTO focus_blocks (id, app_id, app_name, started_at, ended_at, closed, project, ignored) "
                     "VALUES (?, ?, ?, ?, ?, ?, ?, ?)", blocks)
     con.executemany("INSERT INTO focus_github (block_id, repo, number) VALUES (?, ?, ?)", links)
+    # Where in the app the time went: a Slack workspace by client, and a Chrome profile.
+    workspaces = {"Lumen app": "Lumen Health", "Northwind web": "Northwind"}
+    context = [(block[0], workspaces.get(block[6], "Studio") if block[1] == APPS["slack"][0] else None,
+                "Profile 1" if block[1] == APPS["chrome"][0] else None)
+               for block in blocks if block[1] in (APPS["slack"][0], APPS["chrome"][0])]
+    con.executemany("INSERT INTO focus_context (block_id, slack_workspace, chrome_profile_id) VALUES (?, ?, ?)", context)
     for entry in entries:
         columns = ", ".join(entry)
         con.execute(f"INSERT INTO entries ({columns}) VALUES ({', '.join('?' for _ in entry)})", list(entry.values()))
