@@ -51,7 +51,11 @@ struct DiaryPage: View {
         VStack(spacing: 0) {
             // The header stays put while the days scroll under it. Same column and padding as Overview and
             // Projects, so it doesn't move when switching pages.
-            PageHeader(title: "Diary", subtitle: status) { actions }
+            VStack(alignment: .leading, spacing: 14) {
+                PageHeader(title: "Diary", subtitle: status) { actions }
+                // Days, Months, Quarters, Years sit on their own line under the status text.
+                scalePicker
+            }
                 .padding(.horizontal, 28)
                 .padding(.top, 24)
                 .padding(.bottom, 16)
@@ -117,16 +121,19 @@ struct DiaryPage: View {
         return parts.joined(separator: " · ")
     }
 
+    private var scalePicker: some View {
+        Picker("Scale", selection: $scale) {
+            ForEach(DiaryScale.allCases) { Text($0.title).tag($0) }
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .fixedSize()
+        .accessibilityIdentifier("diary-scale")
+    }
+
     private var actions: some View {
         HStack(spacing: 6) {
             agentPill
-            Picker("Scale", selection: $scale) {
-                ForEach(DiaryScale.allCases) { Text($0.title).tag($0) }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .fixedSize()
-            .accessibilityIdentifier("diary-scale")
             Menu {
                 Picker("Client", selection: $client) {
                     Text("All clients").tag(nil as String?)
@@ -687,12 +694,13 @@ extension DiaryPage {
         } label: {
             HStack(spacing: 5) {
                 Circle().fill(tint.ink).frame(width: 7, height: 7)
-                Text(text).lineLimit(1)
+                // Never shrink to "…": the pill keeps its full text and the header makes room for it.
+                Text(text).lineLimit(1).fixedSize()
             }
-            .font(.caption.weight(.medium))
+            .font(.callout.weight(.medium))
             .foregroundStyle(tint.ink)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 4)
+            .padding(.horizontal, 11)
+            .frame(height: 26)
             .background(tint.fill, in: Capsule())
         }
         .buttonStyle(.plain)
