@@ -32,6 +32,7 @@ def record(conn, blocks):
         client = None if ignored else block.get("client")
         if client is not None and not isinstance(client, str):
             raise ValueError("client must be a string")
+        place = None if ignored else block_context(block)
         repo = number = None
         if context is not None:
             if not isinstance(context, dict):
@@ -65,6 +66,8 @@ def record(conn, blocks):
             conn.execute("INSERT OR IGNORE INTO focus_github VALUES (?, ?, ?)", (key, repo, number))
         if changed.rowcount and client is not None:
             conn.execute("INSERT OR IGNORE INTO focus_clients SELECT ?, name FROM clients WHERE name = ?", (key, client))
+        if changed.rowcount and place:
+            conn.execute("INSERT OR IGNORE INTO focus_context VALUES (?, ?, ?, ?)", (key, *place))
         details = None if ignored else block.get("details")
         if changed.rowcount and details is not None and store.setting(conn, "keep_activity_details", "0") == "1":
             store_details(conn, key, details)
@@ -118,6 +121,24 @@ def set_chrome_profile_client(conn, profile_id, client):
         "INSERT INTO chrome_profile_clients VALUES (?, ?) ON CONFLICT(profile_id) DO UPDATE SET client = excluded.client",
         (profile_id, client),
     )
+
+
+def block_context(block):
+    """The Slack workspace and Chrome profile of a recorded block (core/Focus.swift `blockContext`)."""
+    workspace_id, name = block.get("slack_workspace_id"), block.get("slack_workspace")
+    profile = block.get("chrome_profile_id")
+    if not (workspace_id is None or isinstance(workspace_id, str)) or not (name is None or isinstance(name, str)):
+        raise ValueError("Slack workspace must be a string")
+    if workspace_id is not None and slack_workspace_id(workspace_id) != workspace_id:
+        raise ValueError("Invalid Slack workspace ID")
+    if name is not None and (name != unicodedata.normalize("NFC", name.strip()) or not name or len(name) > 150
+                             or any(unicodedata.category(c) in {"Cc", "Cf"} for c in name)):
+        raise ValueError("Invalid Slack workspace name")
+    if profile is not None and not (isinstance(profile, str) and re.fullmatch(r"Default|Profile (?:0|[1-9][0-9]{0,9})", profile)):
+        raise ValueError("Invalid Chrome profile ID")
+    if workspace_id is None and name is None and profile is None:
+        return None
+    return workspace_id, name, profile
 
 
 def slack_workspace_id(workspace):
@@ -303,10 +324,12 @@ def timeline_blocks(conn, since, until):
         "SELECT id, app_id, app_name, max(started_at, ?) AS started_at, "
         "min(ended_at, ?) AS ended_at, closed, project, ignored, keyword, tag, "
         "CASE WHEN ignored THEN NULL WHEN project IS NOT NULL THEN projects.client ELSE focus_clients.client END AS client, "
-        "focus_github.repo AS github_repo, focus_github.number AS github_pr FROM focus_blocks "
+        "focus_github.repo AS github_repo, focus_github.number AS github_pr, "
+        "focus_context.slack_workspace_id, focus_context.slack_workspace, focus_context.chrome_profile_id FROM focus_blocks "
         "LEFT JOIN focus_matches ON focus_matches.block_id = focus_blocks.id "
         "LEFT JOIN focus_github ON focus_github.block_id = focus_blocks.id "
         "LEFT JOIN focus_clients ON focus_clients.block_id = focus_blocks.id "
+        "LEFT JOIN focus_context ON focus_context.block_id = focus_blocks.id "
         "LEFT JOIN projects ON projects.name = focus_blocks.project "
         "WHERE ended_at > ? AND started_at < ?",
         (since, until, since, until),
@@ -317,6 +340,7 @@ def timeline_blocks(conn, since, until):
         blocks.append(dict(interval) | {
             "app_id": None, "app_name": "Toggl Track", "closed": True, "ignored": False,
             "keyword": None, "tag": None, "github_repo": None, "github_pr": None,
+            "slack_workspace_id": None, "slack_workspace": None, "chrome_profile_id": None,
             "time_source": "toggl",
         })
     blocks.sort(key=lambda block: (-block["started_at"], block["id"]))

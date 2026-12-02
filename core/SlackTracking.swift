@@ -12,6 +12,9 @@ struct SlackTrackingContext: Equatable, Sendable {
     let desktopName: String?
     let channelRule: ChannelRule?
 
+    /// The workspace alone, without the channel, so moving between channels keeps one block.
+    var workspace: SlackWorkspace { SlackWorkspace(id: workspaceID, name: desktopName) }
+
     static func browser(_ value: String) -> Self? {
         guard let url = URLComponents(string: value), url.scheme?.lowercased() == "https",
               url.host?.lowercased() == "app.slack.com", url.port == nil || url.port == 443,
@@ -27,8 +30,16 @@ struct SlackTrackingContext: Equatable, Sendable {
         return Self(workspaceID: workspaceID, desktopName: nil, channelRule: channel)
     }
 
+    /// The window title without Slack's unread note ("qa (Channel) - Acme - 1 new item - Slack"),
+    /// so channel and workspace rules keep matching while messages are unread.
+    static func ruleTitle(_ title: String) -> String {
+        title.components(separatedBy: " - ").filter {
+            $0.range(of: #"\A[0-9]+ new items?\z"#, options: [.regularExpression, .caseInsensitive]) == nil
+        }.joined(separator: " - ")
+    }
+
     static func desktop(_ title: String) -> Self? {
-        let parts = title.components(separatedBy: " - ")
+        let parts = ruleTitle(title).components(separatedBy: " - ")
         // Slack titles observed on macOS use Conversation - Workspace - Slack.
         guard parts.count >= 3, parts.last == "Slack", let name = workspaceName(parts.dropFirst().dropLast().joined(separator: " - ")),
               !parts[0].trimmingCharacters(in: .whitespaces).isEmpty else { return nil }
@@ -54,6 +65,13 @@ struct SlackTrackingContext: Equatable, Sendable {
     private static func validWorkspaceID(_ id: String) -> Bool {
         id.range(of: #"\A[TE][A-Z0-9]{2,31}\z"#, options: .regularExpression) != nil
     }
+}
+
+/// The Slack workspace a block was spent in: its name from the desktop app's window title,
+/// its ID from a browser tab, or both when a workspace mapping knows the name of a browser workspace.
+struct SlackWorkspace: Equatable, Sendable {
+    let id: String?
+    let name: String?
 }
 
 enum SlackWorkspaceMenu {

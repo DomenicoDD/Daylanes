@@ -41,12 +41,13 @@ enum Focus {
             let ignored = try Params(block).bool("ignored")
             let client = ignored ? .null : block["client"]
             guard client.isNull || client.stringValue != nil else { throw EngineError.invalid("client must be a string") }
-            let context = ignored ? .null : block["github"]
-            if !context.isNull {
-                guard context.pairs != nil else { throw EngineError.invalid("Invalid GitHub activity context") }
-                repo = try GitHub.repoName(try Values.required(context["repo"].stringValue, "GitHub repository"))
-                if !context["number"].isNull {
-                    guard case let .int(value) = context["number"], value > 0, value <= 2_147_483_647 else {
+            let context = try ignored ? nil : blockContext(block)
+            let github = ignored ? .null : block["github"]
+            if !github.isNull {
+                guard github.pairs != nil else { throw EngineError.invalid("Invalid GitHub activity context") }
+                repo = try GitHub.repoName(try Values.required(github["repo"].stringValue, "GitHub repository"))
+                if !github["number"].isNull {
+                    guard case let .int(value) = github["number"], value > 0, value <= 2_147_483_647 else {
                         throw EngineError.invalid("Invalid GitHub pull request number")
                     }
                     number = Int(value)
@@ -82,10 +83,34 @@ enum Focus {
             if changed > 0, let client = client.stringValue {
                 try db.execute("INSERT OR IGNORE INTO focus_clients SELECT ?, name FROM clients WHERE name = ?", [key, client])
             }
+            if changed > 0, let context {
+                try db.execute("INSERT OR IGNORE INTO focus_context VALUES (?, ?, ?, ?)",
+                               [key, context.slackID, context.slackName, context.chromeProfileID])
+            }
             if changed > 0, !ignored, !block["details"].isNull, try keepsDetails(db) {
                 try storeDetails(db, block: key, block["details"])
             }
         }
+    }
+
+    /// Where a block's time was spent inside its app: the Slack workspace (an ID from app.slack.com, a name
+    /// from the desktop app's title, or both) and the Chrome profile.
+    static func blockContext(_ block: JSON) throws -> (slackID: String?, slackName: String?, chromeProfileID: String?)? {
+        let id = block["slack_workspace_id"], name = block["slack_workspace"], profile = block["chrome_profile_id"]
+        guard (id.isNull || id.stringValue != nil), (name.isNull || name.stringValue != nil) else {
+            throw EngineError.invalid("Slack workspace must be a string")
+        }
+        guard profile.isNull || profile.stringValue.map(ChromeProfile.validID) == true else {
+            throw EngineError.invalid("Invalid Chrome profile ID")
+        }
+        if let value = id.stringValue, SlackTrackingContext.workspaceID(fromInput: value) != value {
+            throw EngineError.invalid("Invalid Slack workspace ID")
+        }
+        if let value = name.stringValue, SlackTrackingContext.workspaceName(value) != value {
+            throw EngineError.invalid("Invalid Slack workspace name")
+        }
+        if id.isNull && name.isNull && profile.isNull { return nil }
+        return (id.stringValue, name.stringValue, profile.stringValue)
     }
 
     // MARK: Window titles and page addresses (opt-in)
@@ -385,8 +410,9 @@ enum Focus {
         }
         let alias = (chromeProfile?.pythonStripped).nonEmpty
         let profileID = (chromeProfileID?.pythonStripped).nonEmpty
+        // An installed profile can also scope an app rule: all of Chrome in that profile.
         if alias != nil || profileID != nil {
-            guard rule.field == "domain" || rule.field == "url" else {
+            guard rule.field == "domain" || rule.field == "url" || rule.field == "app" && alias == nil && appID != nil else {
                 throw EngineError.invalid("Choose a domain or URL rule to use a Chrome profile")
             }
         }
@@ -480,10 +506,12 @@ enum Focus {
             "SELECT id, app_id, app_name, max(started_at, ?) AS started_at, "
             + "min(ended_at, ?) AS ended_at, closed, project, ignored, keyword, tag, "
             + "CASE WHEN ignored THEN NULL WHEN project IS NOT NULL THEN projects.client ELSE focus_clients.client END AS client, "
-            + "focus_github.repo AS github_repo, focus_github.number AS github_pr FROM focus_blocks "
+            + "focus_github.repo AS github_repo, focus_github.number AS github_pr, "
+            + "focus_context.slack_workspace_id, focus_context.slack_workspace, focus_context.chrome_profile_id FROM focus_blocks "
             + "LEFT JOIN focus_matches ON focus_matches.block_id = focus_blocks.id "
             + "LEFT JOIN focus_github ON focus_github.block_id = focus_blocks.id "
             + "LEFT JOIN focus_clients ON focus_clients.block_id = focus_blocks.id "
+            + "LEFT JOIN focus_context ON focus_context.block_id = focus_blocks.id "
             + "LEFT JOIN projects ON projects.name = focus_blocks.project "
             + "WHERE ended_at > ? AND started_at < ?", [since, until, since, until])
         var blocks: [JSON] = rows.map { row in
@@ -497,7 +525,8 @@ enum Focus {
             var block = interval.object
             for (key, value) in [("app_id", JSON.null), ("app_name", .string("Toggl Track")), ("closed", .bool(true)),
                                  ("ignored", .bool(false)), ("keyword", .null), ("tag", .null), ("github_repo", .null),
-                                 ("github_pr", .null), ("time_source", .string("toggl"))] {
+                                 ("github_pr", .null), ("slack_workspace_id", .null), ("slack_workspace", .null),
+                                 ("chrome_profile_id", .null), ("time_source", .string("toggl"))] {
                 block.set(key, value)
             }
             blocks.append(block)

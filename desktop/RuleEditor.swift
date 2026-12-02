@@ -447,6 +447,7 @@ struct RuleSheet: View {
             switch rule.field {
             case "app":
                 setApp(name: rule.keyword, id: rule.appID)
+                fillProfile(id: rule.chromeProfileID, label: nil)
             case "domain", "url":
                 field = "website"
                 website = rule.keyword
@@ -507,7 +508,11 @@ struct RuleSheet: View {
         var args = ["save-rule", "--field=\(condition.field)", "--keyword=\(condition.keyword)",
                     track ? "--project=\(project)" : "--ignore"]
         if let rule { args += ["--id", rule.id] }
-        if field == "app", let appID { args += ["--app-id=\(appID)"] }
+        if field == "app", let appID {
+            args += ["--app-id=\(appID)"]
+            // A profile-wide rule made from the Timeline keeps its profile when edited here.
+            if case let .installed(id) = profileChoice, rule?.chromeProfileID == id { args.append("--chrome-profile-id=\(id)") }
+        }
         if field == "window" {
             if let windowAppID { args.append("--app-id=\(windowAppID)") }
             if !windowAppName.trimmed.isEmpty { args.append("--app-scope=\(windowAppName.trimmed)") }

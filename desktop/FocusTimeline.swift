@@ -71,16 +71,26 @@ struct FocusRow: Decodable, Identifiable {
     let tag: String?
     let githubRepo: String?
     let githubPr: Int?
+    var slackWorkspaceID: String? = nil
+    var slackWorkspaceName: String? = nil
+    var chromeProfileID: String? = nil
     let timeSource: TimeSource
 
     enum CodingKeys: String, CodingKey {
         case id, appID = "app_id", recordedAppName = "app_name", startedAt = "started_at", endedAt = "ended_at"
         case closed, project, client, ignored, keyword, tag
         case githubRepo = "github_repo", githubPr = "github_pr"
+        case slackWorkspaceID = "slack_workspace_id", slackWorkspaceName = "slack_workspace"
+        case chromeProfileID = "chrome_profile_id"
         case timeSource = "time_source"
     }
 
     var appName: String { ForegroundApp.displayName(recordedAppName, bundleID: appID) }
+    /// The Slack workspace the block was spent in, when the desktop app's title or a browser tab showed it.
+    var slackWorkspace: SlackWorkspace? {
+        slackWorkspaceID == nil && slackWorkspaceName == nil ? nil
+            : SlackWorkspace(id: slackWorkspaceID, name: slackWorkspaceName)
+    }
     var start: Date { Date(timeIntervalSince1970: startedAt / 1000) }
     var end: Date { Date(timeIntervalSince1970: endedAt / 1000) }
     var seconds: Double { (endedAt - startedAt) / 1000 }
