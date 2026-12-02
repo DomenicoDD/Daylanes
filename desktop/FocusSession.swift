@@ -21,6 +21,8 @@ struct FocusObservation {
     var client: String? = nil
     /// The Slack workspace on screen, in the desktop app or a browser tab.
     var slack: SlackWorkspace? = nil
+    /// The Chrome profile of the tab on screen, when its window title identified it.
+    var chromeProfileID: String? = nil
     /// The window title and page address, when Settings keeps them.
     var detail: ActivityDetail? = nil
 }
@@ -57,6 +59,7 @@ struct FocusBlock: Encodable, Identifiable {
     let github: GitHubPage?
     let client: String?
     var slack: SlackWorkspace? = nil
+    var chromeProfileID: String? = nil
     var end: Date
     var closed = false
     /// Time on each title and address during the block, sent only when Settings keeps them.
@@ -66,6 +69,7 @@ struct FocusBlock: Encodable, Identifiable {
         case id, appID = "app_id", appName = "app_name"
         case start = "started_at", end = "ended_at", closed, match, github, client, ignored, details
         case slackWorkspaceID = "slack_workspace_id", slackWorkspace = "slack_workspace"
+        case chromeProfileID = "chrome_profile_id"
     }
 
     private struct DetailTime: Encodable {
@@ -88,6 +92,7 @@ struct FocusBlock: Encodable, Identifiable {
             try output.encodeIfPresent(client, forKey: .client)
             try output.encodeIfPresent(slack?.id, forKey: .slackWorkspaceID)
             try output.encodeIfPresent(slack?.name, forKey: .slackWorkspace)
+            try output.encodeIfPresent(chromeProfileID, forKey: .chromeProfileID)
             if !details.isEmpty {
                 let top = details.sorted { $0.value != $1.value ? $0.value > $1.value : $0.key.title < $1.key.title }.prefix(20)
                 try output.encode(top.map { DetailTime(title: $0.key.title, address: $0.key.address,
@@ -124,7 +129,7 @@ struct FocusSession {
         // With titles kept, a new window title or page starts a new block, so each part can go to its own project.
         let movedOn = next.detail != nil && last.detail != nil && next.detail?.place != last.detail?.place
         if next.app != last.app || next.match != last.match || next.github != last.github || next.client != last.client
-            || next.slack != last.slack
+            || next.slack != last.slack || next.chromeProfileID != last.chromeProfileID
             || movedOn || next.at >= idleAt && !inputContinued {
             completed += finish()
         }
@@ -145,7 +150,8 @@ struct FocusSession {
         guard end.timeIntervalSince(start) >= 0.001 else { return }
         if activeBlock == nil {
             activeBlock = FocusBlock(app: app, start: start, match: observation.match, github: observation.github,
-                                     client: observation.client, slack: observation.slack, end: end)
+                                     client: observation.client, slack: observation.slack,
+                                     chromeProfileID: observation.chromeProfileID, end: end)
         } else {
             activeBlock?.end = end
         }

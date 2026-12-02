@@ -38,6 +38,8 @@ final class FocusRecorder: NSObject, ObservableObject {
     @Published private(set) var chromeProfileClients: [String: String] = [:]
     @Published private(set) var slackWorkspaceClients: [SlackWorkspaceClient] = []
     @Published private(set) var lastSlackContext: SlackTrackingContext?
+    /// Codex threads by window title, with the project their agent work is assigned to.
+    private var codexThreadProjects: [String: String] = [:]
     /// Settings → Your data: keep window titles and page addresses with recorded time.
     @Published private(set) var keepDetails = false
     var chromeProfiles: [ChromeProfile] { chromeProfileCatalog.profiles }
@@ -67,7 +69,10 @@ final class FocusRecorder: NSObject, ObservableObject {
 
     /// Posted by the ledger model when projects or clients change, so name rules follow them.
     static let projectsChanged = Notification.Name("TrackerProjectsChanged")
+    /// Posted by the ledger model with the Codex thread titles of the period and their projects.
+    static let codexThreadsChanged = Notification.Name("TrackerCodexThreadsChanged")
     private var projectsObserver: NSObjectProtocol?
+    private var codexThreadsObserver: NSObjectProtocol?
     private var externalRulesObserver: NSObjectProtocol?
     private var activeObserver: NSObjectProtocol?
 
@@ -80,6 +85,13 @@ final class FocusRecorder: NSObject, ObservableObject {
                     guard let self, self.ready else { return }
                     try? await self.applyRuleChange(["config"])
                 }
+            }
+        }
+        if codexThreadsObserver == nil {
+            codexThreadsObserver = NotificationCenter.default.addObserver(forName: Self.codexThreadsChanged, object: nil,
+                                                                          queue: .main) { [weak self] note in
+                let threads = note.userInfo?["threads"] as? [String: String] ?? [:]
+                Task { @MainActor in self?.codexThreadProjects = threads }
             }
         }
         if externalRulesObserver == nil {
@@ -457,7 +469,9 @@ final class FocusRecorder: NSObject, ObservableObject {
         var observation = raw
         if let app = observation.app, observation.idle < FocusSession.idleLimit {
             let isSlackDesktop = app.id == SlackTrackingContext.desktopAppID
-            let shouldReadTitle = keepDetails || isSlackDesktop || !autoRules.isEmpty || rules.contains {
+            let isCodex = app.id == CodexThreads.appID
+            let shouldReadTitle = keepDetails || isSlackDesktop || isCodex && !codexThreadProjects.isEmpty
+                || !autoRules.isEmpty || rules.contains {
                 $0.needsWindowTitle && $0.appliesToApp(app.name, id: app.id)
             }
             let title = shouldReadTitle && WindowTitles.authorized ? browserTitle ?? pid.flatMap(WindowTitles.focusedTitle) : nil
@@ -468,18 +482,26 @@ final class FocusRecorder: NSObject, ObservableObject {
                 : tab.flatMap { SlackTrackingContext.browser($0.originAndPath) }
             let workspaceClient = slackClient(for: slack)
             observation.github = tab.flatMap { GitHubPage(tab: $0, routes: githubRoutes) }
-            let githubMatch = observation.github?.match(in: githubRoutes)
-            let resolution = FocusRule.resolve(rules: rules, app: app.name, appID: app.id, title: title, tab: tab,
+            // The Codex app's window shows the thread, whose agent work already has a project.
+            let codexMatch = isCodex ? title.flatMap { CodexThreads.rule(title: $0, projects: codexThreadProjects) } : nil
+            let githubMatch = observation.github?.match(in: githubRoutes) ?? codexMatch
+            let ruleTitle = isSlackDesktop ? title.map(SlackTrackingContext.ruleTitle) : title
+            let resolution = FocusRule.resolve(rules: rules, app: app.name, appID: app.id, title: ruleTitle, tab: tab,
                                                chromeWindow: chromeWindow, chromeProfile: chromeProfile,
                                                chromeProfileID: chromeProfileID, githubMatch: githubMatch,
                                                automatic: workspaceClient == nil ? autoRules : [])
             observation.match = resolution.rule
+            // The thread's project is more specific than a rule for the whole Codex app.
+            if let codexMatch, let rule = resolution.rule, rule.field == "app", !rule.isIgnored {
+                observation.match = codexMatch
+            }
             if observation.match?.isIgnored == true {
                 observation.github = nil
             } else {
                 // A mapped workspace is more specific than the browser's profile. Explicit tracking rules still win.
                 observation.client = workspaceClient ?? chromeProfileID.flatMap { chromeProfileClients[$0] }
                 observation.slack = slack.map { slackWorkspace(for: $0) }
+                observation.chromeProfileID = chromeProfileID
                 if let slack, lastSlackContext != slack { lastSlackContext = slack }
             }
             if let tab {

@@ -108,7 +108,8 @@ struct FocusRule: Codable, Equatable, Identifiable {
 
     private var priority: Int {
         // App identifiers take precedence over app-name keywords. Their display names don't break ties.
-        if field == "app", appID != nil { return 700 }
+        // An app rule for one Chrome profile beats the rule for the whole app.
+        if field == "app", appID != nil { return chromeProfileID == nil ? 700 : 1400 }
         // Each source has a separate range. The ledger limits URL rules to 512 characters.
         let rank = ["url": 3, "domain": 2, "window": 1, "app": 0][field, default: 0]
         let appSpecificity = appID != nil ? 2 : appScope == nil ? 0 : 1
@@ -253,5 +254,93 @@ struct FocusConfig: Decodable {
         case enabled, rules, autoRules = "auto_rules", autoRulesOff = "auto_rules_off", githubRoutes = "github_routes"
         case chromeProfileClients = "chrome_profile_clients", keepDetails = "keep_details"
         case slackWorkspaceClients = "slack_workspace_clients"
+    }
+}
+
+/// The Codex app's window title is the open thread's name. Agent work in that thread already has a project
+/// (from folder rules or Review), so time in the app follows it without a rule of its own.
+enum CodexThreads {
+    static let appID = "com.openai.codex"
+
+    static func key(_ title: String) -> String {
+        title.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    }
+
+    /// Titles of the period's Codex threads with their project. A title used by threads in two projects is left out.
+    static func projects(_ threads: [(title: String, project: String)]) -> [String: String] {
+        var result: [String: String?] = [:]
+        for thread in threads {
+            let title = key(thread.title)
+            guard !title.isEmpty, title.count <= 150 else { continue }
+            if let known = result[title], known != thread.project { result[title] = .some(nil) } else { result[title] = thread.project }
+        }
+        return result.compactMapValues { $0 }
+    }
+
+    /// The project match for a Codex window title. A title the window cut short ("Fix the…") matches when
+    /// only one thread starts that way.
+    static func rule(title: String, projects: [String: String]) -> FocusRule? {
+        let title = key(title)
+        var match = projects[title].map { (title, $0) }
+        if match == nil, title.hasSuffix("…") {
+            let start = String(title.dropLast()).trimmingCharacters(in: .whitespaces)
+            let found = projects.filter { !start.isEmpty && $0.key.hasPrefix(start) }
+            if Set(found.values).count == 1, let first = found.min(by: { $0.key < $1.key }) { match = (first.key, first.value) }
+        }
+        guard let match else { return nil }
+        return FocusRule(id: "codex:" + match.0, field: "window", keyword: match.0, appScope: nil, tag: nil,
+                         project: match.1, appID: appID, automatic: "codex")
+    }
+}
+
+/// What "Always send … here" routes for an activity block: one Slack workspace, one Chrome profile, or the app.
+struct AlwaysSendTarget: Equatable {
+    let label: String
+    let field: String
+    let keyword: String
+    var appID: String? = nil
+    var appScope: String? = nil
+    var chromeProfileID: String? = nil
+    /// True when the rule covers part of the app, so the popover can say so.
+    var isPartOfApp = false
+
+    static func make(appName: String, appID: String?, slack: SlackWorkspace?, chromeProfileID: String?,
+                     chromeProfileName: String?) -> Self {
+        if let slack, let id = slack.id {
+            return Self(label: slack.name.map { "\($0) in Slack" } ?? "this Slack workspace", field: "url",
+                        keyword: "https://app.slack.com/client/\(id)", isPartOfApp: true)
+        }
+        if let name = slack?.name, name.count <= 150 - "- ".count - " - Slack".count {
+            return Self(label: "\(name) in Slack", field: "window", keyword: "- \(name) - Slack",
+                        appID: SlackTrackingContext.desktopAppID, appScope: "Slack", isPartOfApp: true)
+        }
+        if let chromeProfileID, let appID {
+            return Self(label: "\(appName) profile “\(chromeProfileName ?? chromeProfileID)”", field: "app", keyword: appName,
+                        appID: appID, chromeProfileID: chromeProfileID, isPartOfApp: true)
+        }
+        return Self(label: appName, field: "app", keyword: appName, appID: appID)
+    }
+
+    /// The rule already routing this target, which a new choice retargets instead of tying with it.
+    func existing(in rules: [FocusRule]) -> FocusRule? {
+        rules.first {
+            !$0.isIgnored && $0.automatic == nil && $0.field == field && $0.appID == appID
+                && $0.chromeProfileID == chromeProfileID && $0.chromeProfile == nil
+                && (appID != nil || $0.appScope == appScope)
+                && $0.keyword.caseInsensitiveCompare(keyword) == .orderedSame
+        }
+    }
+
+    /// `focus save-rule` arguments sending this target to a project, updating `existing` when there is one.
+    func saveArguments(project: String, existing: FocusRule?) -> [String] {
+        var arguments = ["save-rule", "--field=\(field)", "--keyword=\(keyword)", "--project=\(project)"]
+        if let appID { arguments.append("--app-id=\(appID)") }
+        if let appScope, field == "window" { arguments.append("--app-scope=\(appScope)") }
+        if let chromeProfileID { arguments.append("--chrome-profile-id=\(chromeProfileID)") }
+        if let existing {
+            arguments += ["--id", existing.id]
+            if let tag = existing.tag { arguments.append("--tag=\(tag)") }
+        }
+        return arguments
     }
 }

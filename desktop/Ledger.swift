@@ -720,6 +720,13 @@ final class LedgerModel: ObservableObject {
         let projectsChanged = snapshot != nil && names(snapshot) != names(next)
         snapshot = next
         if projectsChanged { NotificationCenter.default.post(name: FocusRecorder.projectsChanged, object: nil) }
+        let threads = next.activity.filter { $0.provider == "codex" }.flatMap { activity in
+            (activity.sessions ?? []).compactMap { chat in
+                activity.project.flatMap { project in chat.title.map { (title: $0, project: project) } }
+            }
+        }
+        NotificationCenter.default.post(name: FocusRecorder.codexThreadsChanged, object: nil,
+                                        userInfo: ["threads": CodexThreads.projects(threads)])
         revision += 1
     }
 

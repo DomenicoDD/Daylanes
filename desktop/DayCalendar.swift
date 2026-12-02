@@ -662,7 +662,11 @@ struct DayCalendar: View {
     private func detail(_ item: Item, editing: Editing) -> some View {
             switch item.kind {
             case let .block(row) where row.timeSource == .automatic:
-                BlockEditor(block: row, projects: editing.projects, range: rangeText(item), saving: editing.saving) { arguments, rule in
+                let target = AlwaysSendTarget.make(appName: row.appName, appID: row.appID, slack: row.slackWorkspace,
+                                                   chromeProfileID: row.chromeProfileID,
+                                                   chromeProfileName: row.chromeProfileID.map(recorder.chromeProfileName))
+                BlockEditor(block: row, projects: editing.projects, range: rangeText(item), saving: editing.saving,
+                            target: target, existingRule: target.existing(in: recorder.rules)) { arguments, rule in
                     inspector.close()
                     editing.classify([row], arguments)
                     if let rule {
@@ -807,37 +811,32 @@ private struct BlockEditor: View {
     let projects: [Project]
     let range: String
     let saving: Bool
+    /// What "Always send … here" covers: a Slack workspace, a Chrome profile, or the whole app.
+    let target: AlwaysSendTarget
+    /// The rule already sending that target somewhere, which saving updates.
+    let existingRule: FocusRule?
     /// Classification arguments, plus rule arguments when the person asked to remember the choice.
     let save: ([String], [String]?) -> Void
 
     @State private var project: String
     @State private var remember = false
 
-    init(block: FocusRow, projects: [Project], range: String, saving: Bool,
-         save: @escaping ([String], [String]?) -> Void) {
+    init(block: FocusRow, projects: [Project], range: String, saving: Bool, target: AlwaysSendTarget,
+         existingRule: FocusRule?, save: @escaping ([String], [String]?) -> Void) {
         self.block = block
         self.projects = projects
         self.range = range
         self.saving = saving
+        self.target = target
+        self.existingRule = existingRule
         self.save = save
         _project = State(initialValue: block.project ?? "")
-    }
-
-    /// The Slack workspace the block was in, when a rule can target it. The rule then covers that workspace only.
-    private var workspace: SlackWorkspace? {
-        block.slackWorkspace.flatMap { $0.ruleArguments == nil ? nil : $0 }
-    }
-
-    /// "Acme in Slack", "this Slack workspace", or the app's name.
-    private var subject: String {
-        guard let workspace else { return block.appName }
-        return workspace.name.map { "\($0) in Slack" } ?? "this Slack workspace"
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 3) {
-                Text(workspace?.name.map { "\($0) in Slack" } ?? block.appName).font(.headline)
+                Text(target.isPartOfApp ? target.label : block.appName).font(.headline)
                 Text(range).font(.callout).foregroundStyle(.secondary)
                 if let client = block.client {
                     Text(client).font(.callout).foregroundStyle(.secondary)
@@ -867,11 +866,10 @@ private struct BlockEditor: View {
                         .tag(item.name)
                     }
                 }
-                Toggle("Always send \(subject) here", isOn: $remember)
+                Toggle("Always send \(target.label) here", isOn: $remember)
                     .disabled(project.isEmpty)
-                    .help(workspace == nil
-                          ? "Creates an app rule, so future \(block.appName) time goes to this project automatically."
-                          : "Creates a rule for this Slack workspace only, so its future time goes to this project automatically.")
+                    .help(existingRule?.project.map { "Now goes to \($0). Ticking this moves future time here instead." }
+                          ?? "Creates a rule, so future time in \(target.label) goes to this project automatically.")
                 HStack {
                     Button(block.ignored ? "Restore entry" : "Ignore entry") {
                         save([block.ignored ? "--unassign" : "--ignore"], nil)
@@ -879,9 +877,8 @@ private struct BlockEditor: View {
                     Spacer()
                     Button("Save") {
                         let arguments = project.isEmpty ? ["--unassign"] : ["--project=\(project)"]
-                        let target = workspace?.ruleArguments
-                            ?? ["--field=app", "--keyword=\(block.appName)"] + (block.appID.map { ["--app-id=\($0)"] } ?? [])
-                        let rule = remember && !project.isEmpty ? ["save-rule"] + target + ["--project=\(project)"] : nil
+                        let rule = remember && !project.isEmpty && existingRule?.project != project
+                            ? target.saveArguments(project: project, existing: existingRule) : nil
                         save(arguments, rule)
                     }
                     .buttonStyle(.borderedProminent)

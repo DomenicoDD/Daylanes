@@ -73,6 +73,7 @@ struct FocusRow: Decodable, Identifiable {
     let githubPr: Int?
     var slackWorkspaceID: String? = nil
     var slackWorkspaceName: String? = nil
+    var chromeProfileID: String? = nil
     let timeSource: TimeSource
 
     enum CodingKeys: String, CodingKey {
@@ -80,6 +81,7 @@ struct FocusRow: Decodable, Identifiable {
         case closed, project, client, ignored, keyword, tag
         case githubRepo = "github_repo", githubPr = "github_pr"
         case slackWorkspaceID = "slack_workspace_id", slackWorkspaceName = "slack_workspace"
+        case chromeProfileID = "chrome_profile_id"
         case timeSource = "time_source"
     }
 

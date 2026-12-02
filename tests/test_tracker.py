@@ -254,13 +254,16 @@ class TrackerTests(unittest.TestCase):
             focus.record(conn, [
                 dict(slack, id=desktop_key, started_at=start, ended_at=start + 60000, slack_workspace="Acme"),
                 dict(slack, id=browser_key, started_at=start + 60000, ended_at=start + 120000,
-                     slack_workspace_id="TWORKSPACE"),
+                     slack_workspace_id="TWORKSPACE", chrome_profile_id="Profile 20"),
             ])
             blocks = {block["id"]: block for block in focus.timeline(conn, "2026-11-16")["blocks"]}
             self.assertEqual((blocks[desktop_key]["slack_workspace"], blocks[desktop_key]["slack_workspace_id"]), ("Acme", None))
             self.assertEqual((blocks[browser_key]["slack_workspace"], blocks[browser_key]["slack_workspace_id"]),
                              (None, "TWORKSPACE"))
-            for bad in ({"slack_workspace_id": "tworkspace"}, {"slack_workspace": " Acme"}, {"slack_workspace": 3}):
+            self.assertEqual(blocks[browser_key]["chrome_profile_id"], "Profile 20")
+            self.assertIsNone(blocks[desktop_key]["chrome_profile_id"])
+            for bad in ({"slack_workspace_id": "tworkspace"}, {"slack_workspace": " Acme"}, {"slack_workspace": 3},
+                        {"chrome_profile_id": "../Default"}):
                 with self.assertRaises(ValueError):
                     focus.record(conn, [dict(slack, id=str(uuid4()), started_at=start, ended_at=start + 1000, **bad)])
 

@@ -112,10 +112,10 @@ CREATE TABLE IF NOT EXISTS focus_clients (
     block_id TEXT PRIMARY KEY REFERENCES focus_blocks(id) ON DELETE CASCADE,
     client TEXT NOT NULL REFERENCES clients(name) ON DELETE CASCADE
 );
-CREATE TABLE IF NOT EXISTS focus_slack (
+CREATE TABLE IF NOT EXISTS focus_context (
     block_id TEXT PRIMARY KEY REFERENCES focus_blocks(id) ON DELETE CASCADE,
-    workspace_id TEXT, workspace TEXT,
-    CHECK (workspace_id IS NOT NULL OR workspace IS NOT NULL)
+    slack_workspace_id TEXT, slack_workspace TEXT, chrome_profile_id TEXT,
+    CHECK (slack_workspace_id IS NOT NULL OR slack_workspace IS NOT NULL OR chrome_profile_id IS NOT NULL)
 );
 CREATE TABLE IF NOT EXISTS focus_details (
     block_id TEXT NOT NULL REFERENCES focus_blocks(id) ON DELETE CASCADE,

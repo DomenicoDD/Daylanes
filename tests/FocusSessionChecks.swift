@@ -78,20 +78,69 @@ struct FocusSessionChecks {
         let acme = SlackTrackingContext.desktop("(2) Ana Rossi - Acme - Slack")!.workspace
         assert(acme == SlackWorkspace(id: nil, name: "Acme"))
         assert(SlackTrackingContext.desktop("#general (Channel) - Acme - Slack")!.workspace == acme)
-        let workspaceArgs = acme.ruleArguments!
-        assert(workspaceArgs.contains("--field=window") && workspaceArgs.contains("--keyword=- Acme - Slack"))
+        let acmeTarget = AlwaysSendTarget.make(appName: "Slack", appID: SlackTrackingContext.desktopAppID, slack: acme,
+                                               chromeProfileID: nil, chromeProfileName: nil)
+        assert(acmeTarget.label == "Acme in Slack" && acmeTarget.field == "window" && acmeTarget.keyword == "- Acme - Slack")
+        assert(acmeTarget.saveArguments(project: "Acme", existing: nil) == [
+            "save-rule", "--field=window", "--keyword=- Acme - Slack", "--project=Acme",
+            "--app-id=\(SlackTrackingContext.desktopAppID)", "--app-scope=Slack"])
         let workspaceRule = FocusRule(id: "slack-workspace", field: "window", keyword: "- Acme - Slack", appScope: "Slack",
                                       tag: nil, project: "Acme", appID: SlackTrackingContext.desktopAppID)
+        assert(acmeTarget.existing(in: [workspaceRule]) == workspaceRule)
+        assert(acmeTarget.saveArguments(project: "Other", existing: workspaceRule).suffix(2) == ["--id", "slack-workspace"])
         assert(FocusRule.match(rules: [workspaceRule], app: "Slack", appID: SlackTrackingContext.desktopAppID,
                                title: "(3) Ana Rossi - Acme - Slack") == workspaceRule)
         assert(FocusRule.match(rules: [workspaceRule], app: "Slack", appID: SlackTrackingContext.desktopAppID,
                                title: "#general (Channel) - Big Acme - Slack") == nil)
+        // Slack adds "1 new item" while messages are unread. Rules and the workspace ignore it.
+        let unread = "qa (Channel) - Acme - 1 new item - Slack"
+        assert(SlackTrackingContext.desktop(unread)?.desktopName == "Acme")
+        assert(SlackTrackingContext.ruleTitle(unread) == "qa (Channel) - Acme - Slack")
+        assert(SlackTrackingContext.ruleTitle("Threads - Acme - 12 new items - Slack") == "Threads - Acme - Slack")
+        assert(FocusRule.match(rules: [workspaceRule], app: "Slack", appID: SlackTrackingContext.desktopAppID,
+                               title: SlackTrackingContext.ruleTitle(unread)) == workspaceRule)
         // A channel rule is more specific than its workspace's rule.
         assert(FocusRule.match(rules: [workspaceRule, desktopRule], app: "Slack", appID: SlackTrackingContext.desktopAppID,
                                title: slackTitle) == desktopRule)
-        let browserWorkspace = SlackTrackingContext.browser(slackURL)!.workspace
-        assert(browserWorkspace.ruleArguments == ["--field=url", "--keyword=https://app.slack.com/client/TWORKSPACE"])
-        assert(SlackWorkspace(id: nil, name: nil).ruleArguments == nil)
+        let browserTarget = AlwaysSendTarget.make(appName: "Google Chrome", appID: "com.google.Chrome",
+                                                  slack: SlackTrackingContext.browser(slackURL)!.workspace,
+                                                  chromeProfileID: "Profile 2", chromeProfileName: "Work")
+        assert(browserTarget.field == "url" && browserTarget.keyword == "https://app.slack.com/client/TWORKSPACE"
+               && browserTarget.label == "this Slack workspace")
+
+        // Chrome: one profile at a time, ahead of a rule for all of Chrome but behind site rules.
+        let profileTarget = AlwaysSendTarget.make(appName: "Google Chrome", appID: "com.google.Chrome", slack: nil,
+                                                  chromeProfileID: "Profile 20", chromeProfileName: "CYBERWAVE")
+        assert(profileTarget.label == "Google Chrome profile “CYBERWAVE”")
+        assert(profileTarget.saveArguments(project: "Cyberwave", existing: nil).contains("--chrome-profile-id=Profile 20"))
+        let allChrome = FocusRule(id: "chrome", field: "app", keyword: "Google Chrome", appScope: nil, tag: nil,
+                                  project: "Personal", appID: "com.google.Chrome")
+        let cyberwaveChrome = FocusRule(id: "chrome-cw", field: "app", keyword: "Google Chrome", appScope: nil, tag: nil,
+                                        project: "Cyberwave", appID: "com.google.Chrome", chromeProfileID: "Profile 20")
+        let site = FocusRule(id: "site", field: "domain", keyword: "linkedin.com", appScope: nil, tag: nil, project: "Sales")
+        assert(profileTarget.existing(in: [allChrome, cyberwaveChrome]) == cyberwaveChrome)
+        assert(FocusRule.match(rules: [allChrome, cyberwaveChrome], app: "Google Chrome", appID: "com.google.Chrome",
+                               title: nil, chromeProfileID: "Profile 20") == cyberwaveChrome)
+        assert(FocusRule.match(rules: [allChrome, cyberwaveChrome], app: "Google Chrome", appID: "com.google.Chrome",
+                               title: nil, chromeProfileID: "Profile 18") == allChrome)
+        assert(FocusRule.match(rules: [cyberwaveChrome, site], app: "Google Chrome", appID: "com.google.Chrome", title: nil,
+                               tab: TabAddress("https://www.linkedin.com/feed/"), chromeProfileID: "Profile 20") == site)
+        let plainTarget = AlwaysSendTarget.make(appName: "Figma", appID: "com.figma.Desktop", slack: nil,
+                                                chromeProfileID: nil, chromeProfileName: nil)
+        assert(plainTarget.label == "Figma" && !plainTarget.isPartOfApp
+               && plainTarget.saveArguments(project: "Design", existing: nil)
+                   == ["save-rule", "--field=app", "--keyword=Figma", "--project=Design", "--app-id=com.figma.Desktop"])
+
+        // Codex: the window shows the thread, and the thread's agent work decides the project.
+        let threads = CodexThreads.projects([(title: "Assess  CryptoScreen Hardening", project: "Privacy Screen"),
+                                             (title: "Build workspace right panel", project: "Cyberwave"),
+                                             (title: "Shared name", project: "A"), (title: "Shared name", project: "B")])
+        assert(threads == ["Assess CryptoScreen Hardening": "Privacy Screen", "Build workspace right panel": "Cyberwave"])
+        let codexRule = CodexThreads.rule(title: "Assess CryptoScreen Hardening", projects: threads)
+        assert(codexRule?.project == "Privacy Screen" && codexRule?.appID == CodexThreads.appID && codexRule?.field == "window")
+        assert(CodexThreads.rule(title: "Build workspace…", projects: threads)?.project == "Cyberwave")
+        assert(CodexThreads.rule(title: "ChatGPT", projects: threads) == nil)
+        assert(CodexThreads.rule(title: "Shared name", projects: threads) == nil)
 
         // Switching workspaces starts a new block, switching channels in one workspace doesn't.
         let slackApp = ForegroundApp(id: SlackTrackingContext.desktopAppID, name: "Slack")

@@ -247,11 +247,16 @@ struct MenuBarQuickView: View {
     }
 
     /// Chrome time is better routed by site than by app, so offer the current domain when there is one.
-    private func ruleTarget(_ block: FocusRow) -> (field: String, keyword: String, label: String) {
-        if block.appName == "Google Chrome", let host = recorder.lastChromeTab?.address.host {
-            return ("domain", host, host)
+    /// The same target as the Timeline popover: a Slack workspace, a Chrome profile, or the app.
+    /// Chrome without a known profile falls back to the site in the open tab.
+    private func ruleTarget(_ block: FocusRow) -> AlwaysSendTarget {
+        if block.appID == ChromeTabs.bundleID, block.chromeProfileID == nil, block.slackWorkspace == nil,
+           let host = recorder.lastChromeTab?.address.host {
+            return AlwaysSendTarget(label: host, field: "domain", keyword: host, isPartOfApp: true)
         }
-        return ("app", block.appName, block.appName)
+        return AlwaysSendTarget.make(appName: block.appName, appID: block.appID, slack: block.slackWorkspace,
+                                     chromeProfileID: block.chromeProfileID,
+                                     chromeProfileName: block.chromeProfileID.map(recorder.chromeProfileName))
     }
 
     private func assignMenu(_ block: FocusRow) -> some View {
@@ -545,23 +550,13 @@ struct MenuBarQuickView: View {
     }
 
     /// Saves a rule for future activity and, when the block has ended, assigns it too.
-    private func saveRule(_ target: (field: String, keyword: String, label: String), project: String,
-                          also block: FocusRow) {
-        // Retarget an existing rule for the same app or domain: a second rule with another project
+    private func saveRule(_ target: AlwaysSendTarget, project: String, also block: FocusRow) {
+        // Retarget an existing rule for the same target: a second rule with another project
         // would tie with it, and tied rules that disagree leave the activity unassigned.
-        let existing = recorder.rules.first {
-            !$0.isIgnored && $0.field == target.field && $0.appScope == nil && $0.chromeProfile == nil && $0.chromeProfileID == nil
-                && $0.keyword.caseInsensitiveCompare(target.keyword) == .orderedSame
-        }
+        let existing = target.existing(in: recorder.rules)
         run {
             if existing?.project != project {
-                var arguments = ["save-rule", "--field=\(target.field)", "--keyword=\(target.keyword)",
-                                 "--project=\(project)"]
-                if let existing {
-                    arguments += ["--id", existing.id]
-                    if let tag = existing.tag { arguments.append("--tag=\(tag)") }
-                }
-                try await recorder.applyRuleChange(arguments)
+                try await recorder.applyRuleChange(target.saveArguments(project: project, existing: existing))
             }
             if block.closed && block.project == nil && !block.ignored {
                 _ = try await Ledger.run(["focus", "classify", block.id, "--project=\(project)"])

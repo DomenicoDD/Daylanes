@@ -30,8 +30,16 @@ struct SlackTrackingContext: Equatable, Sendable {
         return Self(workspaceID: workspaceID, desktopName: nil, channelRule: channel)
     }
 
+    /// The window title without Slack's unread note ("qa (Channel) - Acme - 1 new item - Slack"),
+    /// so channel and workspace rules keep matching while messages are unread.
+    static func ruleTitle(_ title: String) -> String {
+        title.components(separatedBy: " - ").filter {
+            $0.range(of: #"\A[0-9]+ new items?\z"#, options: [.regularExpression, .caseInsensitive]) == nil
+        }.joined(separator: " - ")
+    }
+
     static func desktop(_ title: String) -> Self? {
-        let parts = title.components(separatedBy: " - ")
+        let parts = ruleTitle(title).components(separatedBy: " - ")
         // Slack titles observed on macOS use Conversation - Workspace - Slack.
         guard parts.count >= 3, parts.last == "Slack", let name = workspaceName(parts.dropFirst().dropLast().joined(separator: " - ")),
               !parts[0].trimmingCharacters(in: .whitespaces).isEmpty else { return nil }
@@ -64,16 +72,6 @@ struct SlackTrackingContext: Equatable, Sendable {
 struct SlackWorkspace: Equatable, Sendable {
     let id: String?
     let name: String?
-
-    /// The rule that sends this workspace to a project: a window-title rule for the desktop app
-    /// ("Conversation - Acme - Slack" contains "- Acme - Slack"), or a URL rule for app.slack.com.
-    var ruleArguments: [String]? {
-        if let id { return ["--field=url", "--keyword=https://app.slack.com/client/\(id)"] }
-        // Window rules hold up to 150 characters.
-        guard let name, name.count <= 150 - "- ".count - " - Slack".count else { return nil }
-        return ["--field=window", "--keyword=- \(name) - Slack",
-                "--app-id=\(SlackTrackingContext.desktopAppID)", "--app-scope=Slack"]
-    }
 }
 
 enum SlackWorkspaceMenu {
