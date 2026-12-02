@@ -12,6 +12,9 @@ struct SlackTrackingContext: Equatable, Sendable {
     let desktopName: String?
     let channelRule: ChannelRule?
 
+    /// The workspace alone, without the channel, so moving between channels keeps one block.
+    var workspace: SlackWorkspace { SlackWorkspace(id: workspaceID, name: desktopName) }
+
     static func browser(_ value: String) -> Self? {
         guard let url = URLComponents(string: value), url.scheme?.lowercased() == "https",
               url.host?.lowercased() == "app.slack.com", url.port == nil || url.port == 443,
@@ -53,6 +56,23 @@ struct SlackTrackingContext: Equatable, Sendable {
 
     private static func validWorkspaceID(_ id: String) -> Bool {
         id.range(of: #"\A[TE][A-Z0-9]{2,31}\z"#, options: .regularExpression) != nil
+    }
+}
+
+/// The Slack workspace a block was spent in: its name from the desktop app's window title,
+/// its ID from a browser tab, or both when a workspace mapping knows the name of a browser workspace.
+struct SlackWorkspace: Equatable, Sendable {
+    let id: String?
+    let name: String?
+
+    /// The rule that sends this workspace to a project: a window-title rule for the desktop app
+    /// ("Conversation - Acme - Slack" contains "- Acme - Slack"), or a URL rule for app.slack.com.
+    var ruleArguments: [String]? {
+        if let id { return ["--field=url", "--keyword=https://app.slack.com/client/\(id)"] }
+        // Window rules hold up to 150 characters.
+        guard let name, name.count <= 150 - "- ".count - " - Slack".count else { return nil }
+        return ["--field=window", "--keyword=- \(name) - Slack",
+                "--app-id=\(SlackTrackingContext.desktopAppID)", "--app-scope=Slack"]
     }
 }
 

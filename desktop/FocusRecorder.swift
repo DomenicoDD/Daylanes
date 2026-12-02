@@ -375,6 +375,13 @@ final class FocusRecorder: NSObject, ObservableObject {
         try await applyRuleChange(args)
     }
 
+    /// A browser tab only carries the workspace ID. A mapping that also knows the desktop name supplies it.
+    private func slackWorkspace(for context: SlackTrackingContext) -> SlackWorkspace {
+        guard context.desktopName == nil, let id = context.workspaceID else { return context.workspace }
+        let name = slackWorkspaceClients.first { $0.workspaceID == id }?.desktopName
+        return SlackWorkspace(id: id, name: name)
+    }
+
     private func slackClient(for context: SlackTrackingContext?) -> String? {
         context.flatMap { SlackWorkspaceClient.match($0, in: slackWorkspaceClients)?.client }
     }
@@ -472,6 +479,7 @@ final class FocusRecorder: NSObject, ObservableObject {
             } else {
                 // A mapped workspace is more specific than the browser's profile. Explicit tracking rules still win.
                 observation.client = workspaceClient ?? chromeProfileID.flatMap { chromeProfileClients[$0] }
+                observation.slack = slack.map { slackWorkspace(for: $0) }
                 if let slack, lastSlackContext != slack { lastSlackContext = slack }
             }
             if let tab {

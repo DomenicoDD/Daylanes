@@ -823,10 +823,21 @@ private struct BlockEditor: View {
         _project = State(initialValue: block.project ?? "")
     }
 
+    /// The Slack workspace the block was in, when a rule can target it. The rule then covers that workspace only.
+    private var workspace: SlackWorkspace? {
+        block.slackWorkspace.flatMap { $0.ruleArguments == nil ? nil : $0 }
+    }
+
+    /// "Acme in Slack", "this Slack workspace", or the app's name.
+    private var subject: String {
+        guard let workspace else { return block.appName }
+        return workspace.name.map { "\($0) in Slack" } ?? "this Slack workspace"
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 3) {
-                Text(block.appName).font(.headline)
+                Text(workspace?.name.map { "\($0) in Slack" } ?? block.appName).font(.headline)
                 Text(range).font(.callout).foregroundStyle(.secondary)
                 if let client = block.client {
                     Text(client).font(.callout).foregroundStyle(.secondary)
@@ -856,9 +867,11 @@ private struct BlockEditor: View {
                         .tag(item.name)
                     }
                 }
-                Toggle("Always send \(block.appName) here", isOn: $remember)
+                Toggle("Always send \(subject) here", isOn: $remember)
                     .disabled(project.isEmpty)
-                    .help("Creates an app rule, so future \(block.appName) time goes to this project automatically.")
+                    .help(workspace == nil
+                          ? "Creates an app rule, so future \(block.appName) time goes to this project automatically."
+                          : "Creates a rule for this Slack workspace only, so its future time goes to this project automatically.")
                 HStack {
                     Button(block.ignored ? "Restore entry" : "Ignore entry") {
                         save([block.ignored ? "--unassign" : "--ignore"], nil)
@@ -866,10 +879,9 @@ private struct BlockEditor: View {
                     Spacer()
                     Button("Save") {
                         let arguments = project.isEmpty ? ["--unassign"] : ["--project=\(project)"]
-                        let rule = remember && !project.isEmpty
-                            ? ["save-rule", "--field=app", "--keyword=\(block.appName)", "--project=\(project)"]
-                                + (block.appID.map { ["--app-id=\($0)"] } ?? [])
-                            : nil
+                        let target = workspace?.ruleArguments
+                            ?? ["--field=app", "--keyword=\(block.appName)"] + (block.appID.map { ["--app-id=\($0)"] } ?? [])
+                        let rule = remember && !project.isEmpty ? ["save-rule"] + target + ["--project=\(project)"] : nil
                         save(arguments, rule)
                     }
                     .buttonStyle(.borderedProminent)

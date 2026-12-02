@@ -112,6 +112,11 @@ CREATE TABLE IF NOT EXISTS focus_clients (
     block_id TEXT PRIMARY KEY REFERENCES focus_blocks(id) ON DELETE CASCADE,
     client TEXT NOT NULL REFERENCES clients(name) ON DELETE CASCADE
 );
+CREATE TABLE IF NOT EXISTS focus_slack (
+    block_id TEXT PRIMARY KEY REFERENCES focus_blocks(id) ON DELETE CASCADE,
+    workspace_id TEXT, workspace TEXT,
+    CHECK (workspace_id IS NOT NULL OR workspace IS NOT NULL)
+);
 CREATE TABLE IF NOT EXISTS focus_details (
     block_id TEXT NOT NULL REFERENCES focus_blocks(id) ON DELETE CASCADE,
     title TEXT NOT NULL DEFAULT '', address TEXT NOT NULL DEFAULT '', millis INTEGER NOT NULL CHECK (millis >= 0),

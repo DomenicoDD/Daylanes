@@ -406,6 +406,34 @@ struct CoreChecks {
                   "client renames preserve the Slack workspace mapping")
         try run("focus", "slack-client", "--id=\(mappings[0].id)", "--clear")
         try check(run("focus", "config")["slack_workspace_clients"].arrayValue?.isEmpty == true, "Slack mappings can be removed")
+
+        // Each block remembers its Slack workspace, so the timeline can offer a rule for that workspace alone.
+        let start = Int64(1_790_000_000_000)
+        let ids = (0..<3).map { _ in UUID().uuidString.lowercased() }
+        let workspaces: [(JSON, JSON)] = [(.null, .string("Acme - Studio")), (.string("TWORKSPACE"), .null), (.null, .null)]
+        let blocks = ids.enumerated().map { index, id in
+            let offset = Int64(index) * 60_000
+            return JSON.object([
+                ("id", .string(id)), ("app_id", .string(SlackTrackingContext.desktopAppID)), ("app_name", .string("Slack")),
+                ("started_at", .int(start + offset)), ("ended_at", .int(start + offset + 60_000)), ("closed", .bool(true)),
+                ("slack_workspace_id", workspaces[index].0), ("slack_workspace", workspaces[index].1),
+            ])
+        }
+        _ = try CLI.run(["focus", "record"], input: Data(JSON.array(blocks).pythonText().utf8), environment: environment)
+        let day = Day.local(Int(start), try Values.zone("UTC")).iso
+        let rows = Dictionary(uniqueKeysWithValues: try run("focus", "timeline", "--day=\(day)")["blocks"].arrayValue!
+            .map { ($0["id"].stringValue!, $0) })
+        check(rows[ids[0]]?["slack_workspace"] == .string("Acme - Studio") && rows[ids[0]]?["slack_workspace_id"].isNull == true,
+              "desktop Slack time keeps the workspace name")
+        check(rows[ids[1]]?["slack_workspace_id"] == .string("TWORKSPACE"), "browser Slack time keeps the workspace ID")
+        check(rows[ids[2]]?["slack_workspace"].isNull == true && rows[ids[2]]?["slack_workspace_id"].isNull == true,
+              "time without a known workspace has none")
+        expectError("Invalid Slack workspace ID") {
+            let bad = JSON.array([.object([("id", .string(UUID().uuidString)), ("app_id", .string("x")), ("app_name", .string("Slack")),
+                                           ("started_at", .int(start)), ("ended_at", .int(start + 1000)), ("closed", .bool(true)),
+                                           ("slack_workspace_id", .string("not-an-id"))])])
+            _ = try CLI.run(["focus", "record"], input: Data(bad.pythonText().utf8), environment: environment)
+        }
     }
 
     static func trackingRuleSaves() throws {

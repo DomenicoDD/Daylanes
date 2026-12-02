@@ -41,6 +41,7 @@ enum Focus {
             let ignored = try Params(block).bool("ignored")
             let client = ignored ? .null : block["client"]
             guard client.isNull || client.stringValue != nil else { throw EngineError.invalid("client must be a string") }
+            let slack = try ignored ? nil : slackWorkspace(block)
             let context = ignored ? .null : block["github"]
             if !context.isNull {
                 guard context.pairs != nil else { throw EngineError.invalid("Invalid GitHub activity context") }
@@ -82,10 +83,29 @@ enum Focus {
             if changed > 0, let client = client.stringValue {
                 try db.execute("INSERT OR IGNORE INTO focus_clients SELECT ?, name FROM clients WHERE name = ?", [key, client])
             }
+            if changed > 0, let slack {
+                try db.execute("INSERT OR IGNORE INTO focus_slack VALUES (?, ?, ?)", [key, slack.id, slack.name])
+            }
             if changed > 0, !ignored, !block["details"].isNull, try keepsDetails(db) {
                 try storeDetails(db, block: key, block["details"])
             }
         }
+    }
+
+    /// The Slack workspace of a block: an ID from app.slack.com, a name from the desktop app's title, or both.
+    static func slackWorkspace(_ block: JSON) throws -> (id: String?, name: String?)? {
+        let id = block["slack_workspace_id"], name = block["slack_workspace"]
+        guard (id.isNull || id.stringValue != nil), (name.isNull || name.stringValue != nil) else {
+            throw EngineError.invalid("Slack workspace must be a string")
+        }
+        if let value = id.stringValue, SlackTrackingContext.workspaceID(fromInput: value) != value {
+            throw EngineError.invalid("Invalid Slack workspace ID")
+        }
+        if let value = name.stringValue, SlackTrackingContext.workspaceName(value) != value {
+            throw EngineError.invalid("Invalid Slack workspace name")
+        }
+        if id.isNull && name.isNull { return nil }
+        return (id.stringValue, name.stringValue)
     }
 
     // MARK: Window titles and page addresses (opt-in)
@@ -480,10 +500,12 @@ enum Focus {
             "SELECT id, app_id, app_name, max(started_at, ?) AS started_at, "
             + "min(ended_at, ?) AS ended_at, closed, project, ignored, keyword, tag, "
             + "CASE WHEN ignored THEN NULL WHEN project IS NOT NULL THEN projects.client ELSE focus_clients.client END AS client, "
-            + "focus_github.repo AS github_repo, focus_github.number AS github_pr FROM focus_blocks "
+            + "focus_github.repo AS github_repo, focus_github.number AS github_pr, "
+            + "focus_slack.workspace_id AS slack_workspace_id, focus_slack.workspace AS slack_workspace FROM focus_blocks "
             + "LEFT JOIN focus_matches ON focus_matches.block_id = focus_blocks.id "
             + "LEFT JOIN focus_github ON focus_github.block_id = focus_blocks.id "
             + "LEFT JOIN focus_clients ON focus_clients.block_id = focus_blocks.id "
+            + "LEFT JOIN focus_slack ON focus_slack.block_id = focus_blocks.id "
             + "LEFT JOIN projects ON projects.name = focus_blocks.project "
             + "WHERE ended_at > ? AND started_at < ?", [since, until, since, until])
         var blocks: [JSON] = rows.map { row in
@@ -497,7 +519,8 @@ enum Focus {
             var block = interval.object
             for (key, value) in [("app_id", JSON.null), ("app_name", .string("Toggl Track")), ("closed", .bool(true)),
                                  ("ignored", .bool(false)), ("keyword", .null), ("tag", .null), ("github_repo", .null),
-                                 ("github_pr", .null), ("time_source", .string("toggl"))] {
+                                 ("github_pr", .null), ("slack_workspace_id", .null), ("slack_workspace", .null),
+                                 ("time_source", .string("toggl"))] {
                 block.set(key, value)
             }
             blocks.append(block)

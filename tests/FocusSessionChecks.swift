@@ -74,6 +74,40 @@ struct FocusSessionChecks {
         assert(FocusRule.match(rules: [desktopRule], app: "Slack", appID: SlackTrackingContext.desktopAppID,
                                title: "#website (Channel) - Another workspace - Slack") == nil)
 
+        // A workspace rule from the block popover catches every conversation in that workspace only.
+        let acme = SlackTrackingContext.desktop("(2) Ana Rossi - Acme - Slack")!.workspace
+        assert(acme == SlackWorkspace(id: nil, name: "Acme"))
+        assert(SlackTrackingContext.desktop("#general (Channel) - Acme - Slack")!.workspace == acme)
+        let workspaceArgs = acme.ruleArguments!
+        assert(workspaceArgs.contains("--field=window") && workspaceArgs.contains("--keyword=- Acme - Slack"))
+        let workspaceRule = FocusRule(id: "slack-workspace", field: "window", keyword: "- Acme - Slack", appScope: "Slack",
+                                      tag: nil, project: "Acme", appID: SlackTrackingContext.desktopAppID)
+        assert(FocusRule.match(rules: [workspaceRule], app: "Slack", appID: SlackTrackingContext.desktopAppID,
+                               title: "(3) Ana Rossi - Acme - Slack") == workspaceRule)
+        assert(FocusRule.match(rules: [workspaceRule], app: "Slack", appID: SlackTrackingContext.desktopAppID,
+                               title: "#general (Channel) - Big Acme - Slack") == nil)
+        // A channel rule is more specific than its workspace's rule.
+        assert(FocusRule.match(rules: [workspaceRule, desktopRule], app: "Slack", appID: SlackTrackingContext.desktopAppID,
+                               title: slackTitle) == desktopRule)
+        let browserWorkspace = SlackTrackingContext.browser(slackURL)!.workspace
+        assert(browserWorkspace.ruleArguments == ["--field=url", "--keyword=https://app.slack.com/client/TWORKSPACE"])
+        assert(SlackWorkspace(id: nil, name: nil).ruleArguments == nil)
+
+        // Switching workspaces starts a new block, switching channels in one workspace doesn't.
+        let slackApp = ForegroundApp(id: SlackTrackingContext.desktopAppID, name: "Slack")
+        var slackSession = FocusSession()
+        func inSlack(_ elapsed: Double, _ workspace: SlackWorkspace) -> FocusObservation {
+            var next = observation(elapsed, app: slackApp)
+            next.slack = workspace
+            return next
+        }
+        _ = slackSession.observe(inSlack(0, acme))
+        assert(slackSession.observe(inSlack(1, acme)).isEmpty)
+        let workspaceSwitch = slackSession.observe(inSlack(2, SlackWorkspace(id: nil, name: "Other")))
+        assert(workspaceSwitch.count == 1 && workspaceSwitch[0].slack == acme)
+        let slackJSON = try! JSONSerialization.jsonObject(with: JSONEncoder().encode(workspaceSwitch[0])) as! [String: Any]
+        assert(slackJSON["slack_workspace"] as? String == "Acme" && slackJSON["slack_workspace_id"] == nil)
+
         let appRule = FocusRule(id: "app", field: "app", keyword: "browser", appScope: nil,
                                 tag: nil, project: "General")
         let client = FocusRule(id: "client", field: "window", keyword: "café client", appScope: "browser",

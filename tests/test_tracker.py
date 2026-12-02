@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from uuid import uuid4
 from pathlib import Path
 from unittest.mock import patch
 
@@ -244,6 +245,24 @@ class TrackerTests(unittest.TestCase):
             self.assertEqual(reports.report(conn, **WINDOW)["totals"]["human_hours"], "0.0000")
             focus.classify(conn, key)
             self.assertFalse(focus.timeline(conn, "2026-11-16")["blocks"][0]["ignored"])
+
+    def test_slack_blocks_keep_their_workspace(self):
+        start = store.parse_at("2026-11-16T09:00:00Z")
+        slack = dict(app_id="com.tinyspeck.slackmacgap", app_name="Slack", closed=True)
+        desktop_key, browser_key = "0b5c2a4e-6f1d-4a57-9d0e-1f2a3b4c5d6e", "1c6d3b5f-7a2e-4b68-8e1f-2a3b4c5d6e7f"
+        with store.database(self.db) as conn:
+            focus.record(conn, [
+                dict(slack, id=desktop_key, started_at=start, ended_at=start + 60000, slack_workspace="Acme"),
+                dict(slack, id=browser_key, started_at=start + 60000, ended_at=start + 120000,
+                     slack_workspace_id="TWORKSPACE"),
+            ])
+            blocks = {block["id"]: block for block in focus.timeline(conn, "2026-11-16")["blocks"]}
+            self.assertEqual((blocks[desktop_key]["slack_workspace"], blocks[desktop_key]["slack_workspace_id"]), ("Acme", None))
+            self.assertEqual((blocks[browser_key]["slack_workspace"], blocks[browser_key]["slack_workspace_id"]),
+                             (None, "TWORKSPACE"))
+            for bad in ({"slack_workspace_id": "tworkspace"}, {"slack_workspace": " Acme"}, {"slack_workspace": 3}):
+                with self.assertRaises(ValueError):
+                    focus.record(conn, [dict(slack, id=str(uuid4()), started_at=start, ended_at=start + 1000, **bad)])
 
     def test_rule_match_is_reported_only_after_close_and_manual_override_wins(self):
         key = "1a3e699a-ba3a-4ac3-811e-d4d25966bef5"
