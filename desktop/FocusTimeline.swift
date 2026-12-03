@@ -76,6 +76,8 @@ struct FocusRow: Decodable, Identifiable {
     var chromeProfileID: String? = nil
     /// The window title the block spent most of its time on, when activity details are kept.
     var mainTitle: String? = nil
+    /// The page address it spent most time on, when activity details are kept.
+    var mainAddress: String? = nil
     let timeSource: TimeSource
 
     enum CodingKeys: String, CodingKey {
@@ -83,7 +85,7 @@ struct FocusRow: Decodable, Identifiable {
         case closed, project, client, ignored, keyword, tag
         case githubRepo = "github_repo", githubPr = "github_pr"
         case slackWorkspaceID = "slack_workspace_id", slackWorkspaceName = "slack_workspace"
-        case chromeProfileID = "chrome_profile_id", mainTitle = "main_title"
+        case chromeProfileID = "chrome_profile_id", mainTitle = "main_title", mainAddress = "main_address"
         case timeSource = "time_source"
     }
 
@@ -730,7 +732,9 @@ struct FocusTimeline: View {
         }
     }
 
+    /// No blocks means they were changed elsewhere (a rule's earlier time): just reload.
     private func change(_ blocks: [FocusRow], _ arguments: [String]) {
+        if blocks.isEmpty { reloadCount += 1; return }
         guard !saving, let first = blocks.first else { return }
         saving = true
         error = nil

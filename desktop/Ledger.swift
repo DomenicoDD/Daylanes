@@ -642,6 +642,8 @@ final class LedgerModel: ObservableObject {
 
     private func importUsage(useCache: Bool = false) async throws {
         let data = try await Ledger.run(["sync", "--recent-days", "64"])
+        // Codex and Claude app time takes the project the agent was working in (last 8 weeks).
+        _ = try? await Ledger.run(["focus", "assign-agents"])
         let result = try JSONSerialization.jsonObject(with: data) as? [String: Any]
         let sources = result?["directories"] as? [String: [String]] ?? [:]
         let deferred = result?["files_deferred"] as? Int ?? 0

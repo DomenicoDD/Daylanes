@@ -4,6 +4,7 @@ import os
 import re
 import sqlite3
 import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
@@ -250,6 +251,9 @@ def parser():
     automatic = focus_actions.add_parser("auto-rules", help="Turn a project's automatic name rules on or off")
     automatic.add_argument("project")
     automatic.add_argument("--state", choices=("on", "off"), required=True)
+    agents = focus_actions.add_parser("assign-agents", help="Give unassigned Codex and Claude app time its agent's project")
+    agents.add_argument("--since", type=int)
+    agents.add_argument("--until", type=int)
     classify = focus_actions.add_parser("classify")
     classify.add_argument("id")
     disposition = classify.add_mutually_exclusive_group(required=True)
@@ -418,6 +422,12 @@ def run(conn, args):
         elif args.action == "delete-rule":
             conn.execute("DELETE FROM focus_rules WHERE id = ?", (args.id,))
             print_json(focus.config(conn))
+        elif args.action == "assign-agents":
+            until = args.until if args.until is not None else int(time.time() * 1000)
+            since = args.since if args.since is not None else until - 56 * 86_400_000
+            if not 0 <= since < until <= 253_402_300_799_999:
+                raise ValueError("Invalid time range")
+            print_json({"assigned": focus.assign_agent_apps(conn, since, until)})
         elif args.action == "auto-rules":
             focus.set_auto_rules(conn, args.project, args.state == "on")
             print_json(focus.config(conn))

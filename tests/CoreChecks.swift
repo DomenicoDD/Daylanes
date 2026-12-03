@@ -37,6 +37,7 @@ struct CoreChecks {
         try chromeProfiles()
         try chromeProfileClients()
         try slackWorkspaceClients()
+        try agentAppTime()
         try trackingRuleSaves()
         try timelineTime()
         try ledger()
@@ -362,6 +363,41 @@ struct CoreChecks {
         let historical = try run("focus", "timeline", "--day=\(day)")["blocks"].arrayValue!
         check(historical.first { $0["id"] == .string(ids[0]) }?["client"] == .string("Renamed client"),
               "existing time keeps its client when a mapping is cleared")
+    }
+
+    /// Codex and Claude app time takes the project the agent worked in around it, like the Python reference.
+    static func agentAppTime() throws {
+        let db = try Database(path: ":memory:")
+        try db.script(Schema.tables)
+        try Store.createProject(db, name: "Build", client: "Client", kind: "billable", folder: nil)
+        try Store.createProject(db, name: "Site", client: "Client", kind: "billable", folder: nil)
+        try Store.mapFolder(db, project: "Build", folder: "/work/build")
+        try Store.mapFolder(db, project: "Site", folder: "/work/site")
+        let start = 1_763_283_600_000, minute = 60_000
+        for (index, item) in [(start + 2 * minute, "codex", "/work/build"), (start + 3 * minute, "codex", "/work/build"),
+                              (start + 4 * minute, "claude", "/work/site"),
+                              (start + 60 * minute, "claude", "/work/build"), (start + 61 * minute, "claude", "/work/site")].enumerated() {
+            try db.execute("INSERT INTO entries (id, kind, at, provider, folder) VALUES (?, 'runtime', ?, ?, ?)",
+                           ["agent:\(index)", item.0, item.1, item.2])
+        }
+        // An hour-long run that started well before a block still counts.
+        try db.execute("INSERT INTO entries (id, kind, at, provider, folder, millis) VALUES ('agent:long', 'runtime', ?, 'claude', "
+                       + "'/work/build', ?)", [start + 100 * minute, 60 * minute])
+        let ids = (0..<5).map { _ in UUID().uuidString.lowercased() }
+        func block(_ index: Int, _ app: String, _ from: Int) -> JSON {
+            .object([("id", .string(ids[index])), ("app_id", .string(app)), ("app_name", .string("App")),
+                     ("started_at", .int(Int64(from))), ("ended_at", .int(Int64(from + minute))), ("closed", .bool(true))])
+        }
+        try Focus.record(db, .array([block(0, "com.openai.codex", start), block(1, "com.anthropic.claudefordesktop", start + 5 * minute),
+                                     block(2, "com.anthropic.claudefordesktop", start + 60 * minute),
+                                     block(3, "com.openai.codex", start + 200 * minute),
+                                     block(4, "com.anthropic.claudefordesktop", start + 130 * minute)]))
+        let assigned = try Focus.assignAgentApps(db, since: start, until: start + 300 * minute, worktreeRepos: { _ in [] })
+        let projects = try ids.map { try db.first("SELECT project FROM focus_blocks WHERE id = ?", [$0])?["project"].string }
+        check(assigned == 3 && projects == ["Build", "Site", nil, nil, "Build"],
+              "agent app blocks take a clear majority project of their agent's nearby work, and nothing else")
+        try check(try Focus.assignAgentApps(db, since: start, until: start + 300 * minute, worktreeRepos: { _ in [] }) == 0,
+              "assigning agent app time twice changes nothing")
     }
 
     static func slackWorkspaceClients() throws {

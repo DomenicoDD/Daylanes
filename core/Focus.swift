@@ -493,6 +493,47 @@ enum Focus {
         try db.execute("DELETE FROM focus_matches WHERE block_id = ?", [id])
     }
 
+    /// The agent apps whose time follows the project their agent was working in.
+    static let agentApps = ["com.openai.codex": "codex", "com.anthropic.claudefordesktop": "claude"]
+    /// How far around a block agent activity still counts: you read and type while the agent waits.
+    static let agentWindow = 10 * 60_000
+
+    /// Gives unassigned Codex and Claude app blocks the project their agent worked in at the time, as AI billing
+    /// resolves it (folder, GitHub). Leaves a block alone when the agents worked in several projects with no
+    /// clear majority (two thirds). Returns how many blocks were assigned.
+    static func assignAgentApps(_ db: Database, since: Int, until: Int,
+                                worktreeRepos: (String) -> [String] = GitHub.worktreeRepos) throws -> Int {
+        let blocks = try db.query(
+            "SELECT id, app_id, started_at, ended_at FROM focus_blocks WHERE project IS NULL AND ignored = 0 AND closed = 1 "
+            + "AND app_id IN ('com.openai.codex', 'com.anthropic.claudefordesktop') AND ended_at > ? AND started_at < ? "
+            + "ORDER BY started_at, id", [since, until])
+        guard !blocks.isEmpty else { return 0 }
+        let first = blocks.compactMap { $0["started_at"].int }.min() ?? since
+        let last = blocks.compactMap { $0["ended_at"].int }.max() ?? until
+        // A run is stored at its start with its length, so look back a day for runs still going.
+        let activity = try EntryStore.entries(db, since: first - agentWindow - 86_400_000, until: last + agentWindow,
+                                              worktreeRepos: worktreeRepos)
+            .filter { $0.source == .record && $0.project != nil && agentApps.values.contains($0.provider ?? "") }
+        var assigned = 0
+        for block in blocks {
+            guard let id = block["id"].string, let provider = block["app_id"].string.flatMap({ agentApps[$0] }),
+                  let start = block["started_at"].int, let end = block["ended_at"].int else { continue }
+            var counts: [String: Int] = [:]
+            for entry in activity where entry.provider == provider
+                && entry.at + max(entry.millis ?? 0, 0) >= start - agentWindow && entry.at < end + agentWindow {
+                counts[entry.project!, default: 0] += 1
+            }
+            let total = counts.values.reduce(0, +)
+            guard let top = counts.max(by: { $0.value != $1.value ? $0.value < $1.value : $0.key > $1.key }),
+                  top.value * 3 >= total * 2 else { continue }
+            try db.execute("UPDATE focus_blocks SET project = ? WHERE id = ? AND project IS NULL", [top.key, id])
+            try db.execute("INSERT OR REPLACE INTO focus_matches VALUES (?, 'agent', ?, NULL)",
+                           [id, provider == "codex" ? "Codex activity" : "Claude activity"])
+            assigned += 1
+        }
+        return assigned
+    }
+
     // MARK: Timeline
 
     static func togglIntervals(_ db: Database, start: Int, end: Int) throws -> [Row] {
@@ -509,7 +550,9 @@ enum Focus {
             + "focus_github.repo AS github_repo, focus_github.number AS github_pr, "
             + "focus_context.slack_workspace_id, focus_context.slack_workspace, focus_context.chrome_profile_id, "
             + "(SELECT title FROM focus_details WHERE focus_details.block_id = focus_blocks.id AND title != '' "
-            + "ORDER BY millis DESC, title LIMIT 1) AS main_title FROM focus_blocks "
+            + "ORDER BY millis DESC, title LIMIT 1) AS main_title, "
+            + "(SELECT address FROM focus_details WHERE focus_details.block_id = focus_blocks.id AND address != '' "
+            + "ORDER BY millis DESC, address LIMIT 1) AS main_address FROM focus_blocks "
             + "LEFT JOIN focus_matches ON focus_matches.block_id = focus_blocks.id "
             + "LEFT JOIN focus_github ON focus_github.block_id = focus_blocks.id "
             + "LEFT JOIN focus_clients ON focus_clients.block_id = focus_blocks.id "
@@ -528,7 +571,7 @@ enum Focus {
             for (key, value) in [("app_id", JSON.null), ("app_name", .string("Toggl Track")), ("closed", .bool(true)),
                                  ("ignored", .bool(false)), ("keyword", .null), ("tag", .null), ("github_repo", .null),
                                  ("github_pr", .null), ("slack_workspace_id", .null), ("slack_workspace", .null),
-                                 ("chrome_profile_id", .null), ("main_title", .null), ("time_source", .string("toggl"))] {
+                                 ("chrome_profile_id", .null), ("main_title", .null), ("main_address", .null), ("time_source", .string("toggl"))] {
                 block.set(key, value)
             }
             blocks.append(block)

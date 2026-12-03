@@ -246,6 +246,44 @@ class TrackerTests(unittest.TestCase):
             focus.classify(conn, key)
             self.assertFalse(focus.timeline(conn, "2026-11-16")["blocks"][0]["ignored"])
 
+    def test_agent_app_time_follows_the_agents_project(self):
+        start = store.parse_at("2026-11-16T09:00:00Z")
+        minute = 60_000
+        ids = ["3e8f5d7b-9c4a-4d8a-8a3b-4c5d6e7f8091", "4f9a6e8c-ad5b-4e9b-9b4c-5d6e7f809102",
+               "5a0b7f9d-be6c-4fac-8c5d-6e7f80910213", "6b1c80ae-cf7d-40bd-9d6e-7f8091021324",
+               "7c2d91bf-d08e-41ce-8e7f-809102132435"]
+        with store.database(self.db) as conn:
+            store.create_project(conn, "Build", "Client", "billable", None)
+            store.create_project(conn, "Site", "Client", "billable", None)
+            store.map_folder(conn, "Build", "/work/build")
+            store.map_folder(conn, "Site", "/work/site")
+            for index, (at, provider, folder) in enumerate([
+                (start + 2 * minute, "codex", "/work/build"), (start + 3 * minute, "codex", "/work/build"),
+                (start + 4 * minute, "claude", "/work/site"),
+                (start + 60 * minute, "claude", "/work/build"), (start + 61 * minute, "claude", "/work/site"),
+            ]):
+                conn.execute("INSERT INTO entries (id, kind, at, provider, folder) VALUES (?, 'runtime', ?, ?, ?)",
+                             (f"agent:{index}", at, provider, folder))
+            # An hour-long run that started well before the block still counts.
+            conn.execute("INSERT INTO entries (id, kind, at, provider, folder, millis) VALUES ('agent:long', 'runtime', ?, "
+                         "'claude', '/work/build', ?)", (start + 100 * minute, 60 * minute))
+            codex = dict(app_id="com.openai.codex", app_name="ChatGPT", closed=True)
+            claude = dict(app_id="com.anthropic.claudefordesktop", app_name="Claude", closed=True)
+            focus.record(conn, [
+                dict(codex, id=ids[0], started_at=start, ended_at=start + minute),
+                dict(claude, id=ids[1], started_at=start + 5 * minute, ended_at=start + 6 * minute),
+                dict(claude, id=ids[2], started_at=start + 60 * minute, ended_at=start + 61 * minute),
+                dict(codex, id=ids[3], started_at=start + 200 * minute, ended_at=start + 201 * minute),
+                dict(claude, id=ids[4], started_at=start + 130 * minute, ended_at=start + 131 * minute),
+            ])
+            self.assertEqual(focus.assign_agent_apps(conn, start, start + 300 * minute), 3)
+            projects = dict(conn.execute("SELECT id, project FROM focus_blocks").fetchall())
+            # Codex worked in Build, Claude in Site; Claude split evenly later, and no agent ran at the end.
+            self.assertEqual([projects[key] for key in ids], ["Build", "Site", None, None, "Build"])
+            blocks = {block["id"]: block for block in focus.timeline(conn, "2026-11-16")["blocks"]}
+            self.assertEqual(blocks[ids[0]]["keyword"], "Codex activity")
+            self.assertEqual(focus.assign_agent_apps(conn, start, start + 300 * minute), 0)
+
     def test_slack_blocks_keep_their_workspace(self):
         start = store.parse_at("2026-11-16T09:00:00Z")
         slack = dict(app_id="com.tinyspeck.slackmacgap", app_name="Slack", closed=True)

@@ -257,46 +257,6 @@ struct DayCalendar: View {
         return nil
     }
 
-    /// Activity shorter than this stays off the calendar: a quick glance or a short reply to an agent
-    /// adds noise, and the agent work it starts is tracked in the agent's own column.
-    static let minimumSeconds = 30.0
-    /// Back-to-back activity for the same project, with gaps up to this long, is drawn as one block.
-    static let sessionGap = 2.0 * 60 * 1000
-
-    /// Time on one project, with gaps up to this long, is drawn as one block even when activity that
-    /// needs review or is ignored falls in between. That activity keeps its own grey blocks beside it.
-    static let projectGap = 10.0 * 60 * 1000
-
-    /// Groups time on known projects into one block per stretch of work on that project. Work on another
-    /// project ends the stretch; blocks that need review or are ignored don't.
-    static func projectSessions(_ rows: [FocusRow]) -> [[FocusRow]] {
-        var result: [[FocusRow]] = []
-        for row in rows.sorted(by: { $0.startedAt < $1.startedAt }) where row.project != nil && !row.ignored {
-            if let group = result.last, let tail = group.last, tail.project == row.project,
-               row.startedAt - (group.map(\.endedAt).max() ?? tail.endedAt) <= projectGap {
-                result[result.count - 1].append(row)
-            } else {
-                result.append([row])
-            }
-        }
-        return result
-    }
-
-    /// Groups consecutive blocks with the same assignment and ignored status
-    /// into one calendar block, so a stretch of app switching reads as one piece of work.
-    private func sessions(_ rows: [FocusRow]) -> [[FocusRow]] {
-        var result: [[FocusRow]] = []
-        for row in rows.sorted(by: { $0.startedAt < $1.startedAt }) {
-            if let tail = result.last?.last, row.startedAt - tail.endedAt <= Self.sessionGap,
-               tail.project == row.project, tail.client == row.client, tail.ignored == row.ignored {
-                result[result.count - 1].append(row)
-            } else {
-                result.append([row])
-            }
-        }
-        return result
-    }
-
     private var columns: [Column] {
         if case let .preview(source, query) = scope {
             var column = source == .you ? humanColumn(includeImports: true)
@@ -339,16 +299,13 @@ struct DayCalendar: View {
     }
 
     private func humanColumn(includeImports: Bool) -> Column {
-        let automatic = day.blocks.filter { $0.timeSource == .automatic && $0.seconds >= Self.minimumSeconds }
+        let automatic = day.blocks.filter { $0.timeSource == .automatic }
         let assigned = day.completedAppTime.filter { $0.project != nil }.reduce(0.0) { $0 + $1.seconds }
         let review = day.unassignedAppSeconds
         var summary = assigned == 0 && review == 0 ? (recorder.enabled ? "No completed app time" : "Snoozed")
             : review > 0 ? "\(duration(assigned)) assigned · \(duration(review)) to assign" : "\(duration(assigned)) assigned"
-        // Known projects: one block per stretch of work. Everything else keeps its own consecutive grouping.
-        let known = Self.projectSessions(automatic)
-        // Group the rest over the full sequence, so a project block in between still ends the stretch.
-        let rest = sessions(automatic).filter { $0[0].project == nil || $0[0].ignored }
-        var items = (known + rest).filter { previewSource == nil || !$0[0].ignored }.map { rows in
+        // One block per stretch of work, so short app switches don't fill the lane with tiny chips.
+        var items = TimelineGrouping.groups(automatic).filter { previewSource == nil || !$0[0].ignored }.map { rows in
             Item(id: rows[0].id, start: rows[0].startedAt, end: rows.map(\.endedAt).max() ?? rows[0].endedAt,
                  lane: 0, kind: rows.count == 1 ? .block(rows[0]) : .session(rows))
         }
@@ -671,14 +628,18 @@ struct DayCalendar: View {
                                                    chromeProfileID: profileID,
                                                    chromeProfileName: profileID.map(recorder.chromeProfileName))
                 BlockEditor(block: row, projects: editing.projects, range: rangeText(item), saving: editing.saving,
-                            target: target, existingRule: target.existing(in: recorder.rules)) { arguments, rule in
+                            target: target, existingRule: target.existing(in: recorder.rules)) { arguments, rule, remembered in
                     inspector.close()
                     editing.classify([row], arguments)
-                    if let rule {
-                        Task {
-                            do { try await recorder.applyRuleChange(rule) }
-                            catch { ruleSaveError = error.localizedDescription }
-                        }
+                    guard let remembered else { return }
+                    Task {
+                        do {
+                            if let rule { try await recorder.applyRuleChange(rule) }
+                            // The rule also covers earlier time that has no project yet.
+                            if try await recorder.assignPastBlocks(target: target, project: remembered, except: row.id) > 0 {
+                                editing.classify([], [])
+                            }
+                        } catch { ruleSaveError = error.localizedDescription }
                     }
                 }
             case let .session(rows):
@@ -820,14 +781,14 @@ private struct BlockEditor: View {
     let target: AlwaysSendTarget
     /// The rule already sending that target somewhere, which saving updates.
     let existingRule: FocusRule?
-    /// Classification arguments, plus rule arguments when the person asked to remember the choice.
-    let save: ([String], [String]?) -> Void
+    /// Classification arguments, plus rule arguments and the project when the person asked to remember the choice.
+    let save: ([String], [String]?, String?) -> Void
 
     @State private var project: String
     @State private var remember = false
 
     init(block: FocusRow, projects: [Project], range: String, saving: Bool, target: AlwaysSendTarget,
-         existingRule: FocusRule?, save: @escaping ([String], [String]?) -> Void) {
+         existingRule: FocusRule?, save: @escaping ([String], [String]?, String?) -> Void) {
         self.block = block
         self.projects = projects
         self.range = range
@@ -873,18 +834,20 @@ private struct BlockEditor: View {
                 }
                 Toggle("Always send \(target.label) here", isOn: $remember)
                     .disabled(project.isEmpty)
-                    .help(existingRule?.project.map { "Now goes to \($0). Ticking this moves future time here instead." }
-                          ?? "Creates a rule, so future time in \(target.label) goes to this project automatically.")
+                    .help(existingRule?.project.map { "Now goes to \($0). Ticking this moves future time here instead, "
+                        + "plus earlier time from the last \(FocusRecorder.pastWeeks) weeks that has no project." }
+                          ?? "Creates a rule, so time in \(target.label) goes to this project automatically, from now on "
+                          + "and for the last \(FocusRecorder.pastWeeks) weeks where it has no project yet.")
                 HStack {
                     Button(block.ignored ? "Restore entry" : "Ignore entry") {
-                        save([block.ignored ? "--unassign" : "--ignore"], nil)
+                        save([block.ignored ? "--unassign" : "--ignore"], nil, nil)
                     }
                     Spacer()
                     Button("Save") {
                         let arguments = project.isEmpty ? ["--unassign"] : ["--project=\(project)"]
                         let rule = remember && !project.isEmpty && existingRule?.project != project
                             ? target.saveArguments(project: project, existing: existingRule) : nil
-                        save(arguments, rule)
+                        save(arguments, rule, remember && !project.isEmpty ? project : nil)
                     }
                     .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.defaultAction)
@@ -997,3 +960,5 @@ private struct SessionEditor: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
+
+extension FocusRow: TimelineBlock {}
