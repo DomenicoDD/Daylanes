@@ -485,6 +485,41 @@ def agent_threads(entries):
     return rows
 
 
+AGENT_APPS = {"com.openai.codex": "codex", "com.anthropic.claudefordesktop": "claude"}
+AGENT_WINDOW = 10 * 60_000
+
+
+def assign_agent_apps(conn, since, until):
+    """Unassigned Codex and Claude app time gets its agent's project (core/Focus.swift `assignAgentApps`)."""
+    blocks = conn.execute(
+        "SELECT id, app_id, started_at, ended_at FROM focus_blocks WHERE project IS NULL AND ignored = 0 AND closed = 1 "
+        "AND app_id IN ('com.openai.codex', 'com.anthropic.claudefordesktop') AND ended_at > ? AND started_at < ? "
+        "ORDER BY started_at, id", (since, until)).fetchall()
+    if not blocks:
+        return 0
+    first = min(row["started_at"] for row in blocks)
+    last = max(row["ended_at"] for row in blocks)
+    activity = [entry for entry in store.entries_for(conn, first - AGENT_WINDOW, last + AGENT_WINDOW)
+                if entry["project"] is not None and entry["provider"] in AGENT_APPS.values()]
+    assigned = 0
+    for block in blocks:
+        provider = AGENT_APPS[block["app_id"]]
+        counts = {}
+        for entry in activity:
+            if entry["provider"] == provider and block["started_at"] - AGENT_WINDOW <= entry["at"] < block["ended_at"] + AGENT_WINDOW:
+                counts[entry["project"]] = counts.get(entry["project"], 0) + 1
+        if not counts:
+            continue
+        project, count = min(counts.items(), key=lambda item: (-item[1], item[0]))
+        if count * 3 < sum(counts.values()) * 2:
+            continue
+        conn.execute("UPDATE focus_blocks SET project = ? WHERE id = ? AND project IS NULL", (project, block["id"]))
+        conn.execute("INSERT OR REPLACE INTO focus_matches VALUES (?, 'agent', ?, NULL)",
+                     (block["id"], "Codex activity" if provider == "codex" else "Claude activity"))
+        assigned += 1
+    return assigned
+
+
 def classify(conn, key, project=None, ignored=False):
     if project is not None:
         store.get_project(conn, project)

@@ -398,6 +398,47 @@ final class FocusRecorder: NSObject, ObservableObject {
         context.flatMap { SlackWorkspaceClient.match($0, in: slackWorkspaceClients)?.client }
     }
 
+    /// How far back "Always send … here" also assigns time that has no project yet.
+    nonisolated static let pastWeeks = 8
+
+    /// Assigns earlier closed blocks that have no project and that the target's rule now routes, over the
+    /// last `pastWeeks` weeks. Blocks another rule wins, or that are ignored or already assigned, stay as they are.
+    func assignPastBlocks(target: AlwaysSendTarget, project: String, except skipped: String? = nil) async throws -> Int {
+        guard let rule = target.existing(in: rules), rule.project == project else { return 0 }
+        struct Week: Decodable { let days: [DayActivity] }
+        let format = DateFormatter()
+        format.calendar = Calendar(identifier: .gregorian)
+        format.locale = Locale(identifier: "en_US_POSIX")
+        format.dateFormat = "yyyy-MM-dd"
+        var matches: [String] = []
+        for week in 0..<Self.pastWeeks {
+            let day = Date().addingTimeInterval(-Double(week) * 7 * 86_400)
+            let data = try await Ledger.run(["focus", "timeline", "--week", "--day", format.string(from: day)])
+            for row in try JSONDecoder().decode(Week.self, from: data).days.flatMap(\.blocks)
+            where row.timeSource == .automatic && row.closed && row.project == nil && !row.ignored && row.id != skipped {
+                let title: String? = if row.appID == SlackTrackingContext.desktopAppID {
+                    row.mainTitle.map(SlackTrackingContext.ruleTitle)
+                        ?? row.slackWorkspaceName.map { "Slack - \($0) - Slack" }
+                } else {
+                    row.mainTitle
+                }
+                let tab = row.slackWorkspaceID.flatMap { TabAddress("https://app.slack.com/client/\($0)/") }
+                let profile = row.chromeProfileID ?? (row.appID == ChromeTabs.bundleID
+                    ? row.mainTitle.flatMap { chromeProfileCatalog.profile(forVerifiedWindowTitle: $0)?.id } : nil)
+                if FocusRule.match(rules: rules, app: row.recordedAppName, appID: row.appID, title: title, tab: tab,
+                                   chromeProfileID: profile)?.id == rule.id, !matches.contains(row.id) {
+                    matches.append(row.id)
+                }
+            }
+        }
+        for start in stride(from: 0, to: matches.count, by: 500) {
+            let chunk = matches[start..<min(start + 500, matches.count)]
+            _ = try await Ledger.run(["focus", "classify", chunk.first!, "--project=\(project)"]
+                                     + chunk.dropFirst().map { "--also=\($0)" })
+        }
+        return matches.count
+    }
+
     func chromeProfileName(_ id: String) -> String {
         chromeProfiles.first { $0.id == id }?.name ?? id
     }

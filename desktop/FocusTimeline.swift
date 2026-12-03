@@ -730,7 +730,9 @@ struct FocusTimeline: View {
         }
     }
 
+    /// No blocks means they were changed elsewhere (a rule's earlier time): just reload.
     private func change(_ blocks: [FocusRow], _ arguments: [String]) {
+        if blocks.isEmpty { reloadCount += 1; return }
         guard !saving, let first = blocks.first else { return }
         saving = true
         error = nil

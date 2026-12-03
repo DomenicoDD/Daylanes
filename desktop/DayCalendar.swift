@@ -671,14 +671,18 @@ struct DayCalendar: View {
                                                    chromeProfileID: profileID,
                                                    chromeProfileName: profileID.map(recorder.chromeProfileName))
                 BlockEditor(block: row, projects: editing.projects, range: rangeText(item), saving: editing.saving,
-                            target: target, existingRule: target.existing(in: recorder.rules)) { arguments, rule in
+                            target: target, existingRule: target.existing(in: recorder.rules)) { arguments, rule, remembered in
                     inspector.close()
                     editing.classify([row], arguments)
-                    if let rule {
-                        Task {
-                            do { try await recorder.applyRuleChange(rule) }
-                            catch { ruleSaveError = error.localizedDescription }
-                        }
+                    guard let remembered else { return }
+                    Task {
+                        do {
+                            if let rule { try await recorder.applyRuleChange(rule) }
+                            // The rule also covers earlier time that has no project yet.
+                            if try await recorder.assignPastBlocks(target: target, project: remembered, except: row.id) > 0 {
+                                editing.classify([], [])
+                            }
+                        } catch { ruleSaveError = error.localizedDescription }
                     }
                 }
             case let .session(rows):
@@ -820,14 +824,14 @@ private struct BlockEditor: View {
     let target: AlwaysSendTarget
     /// The rule already sending that target somewhere, which saving updates.
     let existingRule: FocusRule?
-    /// Classification arguments, plus rule arguments when the person asked to remember the choice.
-    let save: ([String], [String]?) -> Void
+    /// Classification arguments, plus rule arguments and the project when the person asked to remember the choice.
+    let save: ([String], [String]?, String?) -> Void
 
     @State private var project: String
     @State private var remember = false
 
     init(block: FocusRow, projects: [Project], range: String, saving: Bool, target: AlwaysSendTarget,
-         existingRule: FocusRule?, save: @escaping ([String], [String]?) -> Void) {
+         existingRule: FocusRule?, save: @escaping ([String], [String]?, String?) -> Void) {
         self.block = block
         self.projects = projects
         self.range = range
@@ -873,18 +877,20 @@ private struct BlockEditor: View {
                 }
                 Toggle("Always send \(target.label) here", isOn: $remember)
                     .disabled(project.isEmpty)
-                    .help(existingRule?.project.map { "Now goes to \($0). Ticking this moves future time here instead." }
-                          ?? "Creates a rule, so future time in \(target.label) goes to this project automatically.")
+                    .help(existingRule?.project.map { "Now goes to \($0). Ticking this moves future time here instead, "
+                        + "plus earlier time from the last \(FocusRecorder.pastWeeks) weeks that has no project." }
+                          ?? "Creates a rule, so time in \(target.label) goes to this project automatically, from now on "
+                          + "and for the last \(FocusRecorder.pastWeeks) weeks where it has no project yet.")
                 HStack {
                     Button(block.ignored ? "Restore entry" : "Ignore entry") {
-                        save([block.ignored ? "--unassign" : "--ignore"], nil)
+                        save([block.ignored ? "--unassign" : "--ignore"], nil, nil)
                     }
                     Spacer()
                     Button("Save") {
                         let arguments = project.isEmpty ? ["--unassign"] : ["--project=\(project)"]
                         let rule = remember && !project.isEmpty && existingRule?.project != project
                             ? target.saveArguments(project: project, existing: existingRule) : nil
-                        save(arguments, rule)
+                        save(arguments, rule, remember && !project.isEmpty ? project : nil)
                     }
                     .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.defaultAction)

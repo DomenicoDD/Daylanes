@@ -150,6 +150,15 @@ enum FocusOperations {
             }
             return .null
         },
+        EngineOperation(name: "assign_agent_apps",
+                        summary: "Give unassigned Codex and Claude app time the project their agent worked in.",
+                        effect: .reversible) { params, db, _ in
+            let p = Params(params)
+            let until = try p.int("until") ?? Int(Date().timeIntervalSince1970 * 1000)
+            let since = try p.int("since") ?? until - 56 * 86_400_000
+            guard 0 <= since, since < until, until <= Focus.maxStamp else { throw EngineError.invalid("Invalid time range") }
+            return .object([("assigned", .int(Int64(try Focus.assignAgentApps(db, since: since, until: until))))])
+        },
         EngineOperation(name: "unassigned_activity", summary: "Recorded app time with no project, grouped by app.",
                         effect: .read) { params, db, _ in
             let p = Params(params)

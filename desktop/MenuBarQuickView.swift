@@ -561,6 +561,8 @@ struct MenuBarQuickView: View {
             if block.closed && block.project == nil && !block.ignored {
                 _ = try await Ledger.run(["focus", "classify", block.id, "--project=\(project)"])
             }
+            // Earlier time the rule now covers, when it has no project yet.
+            _ = try await recorder.assignPastBlocks(target: target, project: project, except: block.id)
         }
     }
 

@@ -135,6 +135,8 @@ enum CLI {
             "--project": .value("project"), "--ignore": .flag("ignore"), "--unassign": .constant("project", .null),
             "--also": .append("additional_ids"),
         ], oneOf: [["--project", "--ignore", "--unassign"]], operation: "classify_activity", output: .none),
+        Command(words: ["focus", "assign-agents"], options: ["--since": .value("since"), "--until": .value("until")],
+                operation: "assign_agent_apps"),
         Command(words: ["focus", "timeline"], options: [
             "--day": .value("day"), "--week": .flag("week"), "--with-human-time": .flag("with_human_time"),
         ],
