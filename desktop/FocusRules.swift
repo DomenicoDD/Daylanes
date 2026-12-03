@@ -318,7 +318,9 @@ struct AlwaysSendTarget: Equatable {
             return Self(label: "\(appName) profile “\(chromeProfileName ?? chromeProfileID)”", field: "app", keyword: appName,
                         appID: appID, chromeProfileID: chromeProfileID, isPartOfApp: true)
         }
-        return Self(label: appName, field: "app", keyword: appName, appID: appID)
+        // Spell out that the whole app goes to the project when the workspace or profile isn't known.
+        let wholeApp = appID == SlackTrackingContext.desktopAppID || appID == "com.google.Chrome"
+        return Self(label: wholeApp ? "all of \(appName)" : appName, field: "app", keyword: appName, appID: appID)
     }
 
     /// The rule already routing this target, which a new choice retargets instead of tying with it.

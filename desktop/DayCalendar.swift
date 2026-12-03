@@ -663,9 +663,13 @@ struct DayCalendar: View {
     private func detail(_ item: Item, editing: Editing) -> some View {
             switch item.kind {
             case let .block(row) where row.timeSource == .automatic:
+                // Blocks recorded before the profile was stored fall back to the window title.
+                let profileID = row.chromeProfileID ?? (row.appID == ChromeTabs.bundleID ? row.mainTitle.flatMap {
+                    recorder.chromeProfileCatalog.profile(forVerifiedWindowTitle: $0)?.id
+                } : nil)
                 let target = AlwaysSendTarget.make(appName: row.appName, appID: row.appID, slack: row.slackWorkspace,
-                                                   chromeProfileID: row.chromeProfileID,
-                                                   chromeProfileName: row.chromeProfileID.map(recorder.chromeProfileName))
+                                                   chromeProfileID: profileID,
+                                                   chromeProfileName: profileID.map(recorder.chromeProfileName))
                 BlockEditor(block: row, projects: editing.projects, range: rangeText(item), saving: editing.saving,
                             target: target, existingRule: target.existing(in: recorder.rules)) { arguments, rule in
                     inspector.close()

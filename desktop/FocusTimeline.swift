@@ -74,6 +74,8 @@ struct FocusRow: Decodable, Identifiable {
     var slackWorkspaceID: String? = nil
     var slackWorkspaceName: String? = nil
     var chromeProfileID: String? = nil
+    /// The window title the block spent most of its time on, when activity details are kept.
+    var mainTitle: String? = nil
     let timeSource: TimeSource
 
     enum CodingKeys: String, CodingKey {
@@ -81,15 +83,19 @@ struct FocusRow: Decodable, Identifiable {
         case closed, project, client, ignored, keyword, tag
         case githubRepo = "github_repo", githubPr = "github_pr"
         case slackWorkspaceID = "slack_workspace_id", slackWorkspaceName = "slack_workspace"
-        case chromeProfileID = "chrome_profile_id"
+        case chromeProfileID = "chrome_profile_id", mainTitle = "main_title"
         case timeSource = "time_source"
     }
 
     var appName: String { ForegroundApp.displayName(recordedAppName, bundleID: appID) }
     /// The Slack workspace the block was spent in, when the desktop app's title or a browser tab showed it.
+    /// Blocks recorded before the workspace was stored fall back to the desktop app's window title.
     var slackWorkspace: SlackWorkspace? {
-        slackWorkspaceID == nil && slackWorkspaceName == nil ? nil
-            : SlackWorkspace(id: slackWorkspaceID, name: slackWorkspaceName)
+        if slackWorkspaceID != nil || slackWorkspaceName != nil {
+            return SlackWorkspace(id: slackWorkspaceID, name: slackWorkspaceName)
+        }
+        guard appID == SlackTrackingContext.desktopAppID else { return nil }
+        return mainTitle.flatMap(SlackTrackingContext.desktop)?.workspace
     }
     var start: Date { Date(timeIntervalSince1970: startedAt / 1000) }
     var end: Date { Date(timeIntervalSince1970: endedAt / 1000) }

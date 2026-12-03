@@ -262,6 +262,16 @@ class TrackerTests(unittest.TestCase):
                              (None, "TWORKSPACE"))
             self.assertEqual(blocks[browser_key]["chrome_profile_id"], "Profile 20")
             self.assertIsNone(blocks[desktop_key]["chrome_profile_id"])
+            # Older blocks have no stored workspace; the timeline offers the title they spent most time on.
+            store.set_setting(conn, "keep_activity_details", "1")
+            old_key = "2d7e4c6a-8b3f-4c79-9f2a-3b4c5d6e7f80"
+            focus.record(conn, [dict(slack, id=old_key, started_at=start + 120000, ended_at=start + 180000, details=[
+                {"title": "qa (Channel) - Acme - Slack", "millis": 10000},
+                {"title": "builds (Channel) - Acme - Slack 🔊", "millis": 50000}])])
+            blocks = {block["id"]: block for block in focus.timeline(conn, "2026-11-16")["blocks"]}
+            self.assertEqual(blocks[old_key]["main_title"], "builds (Channel) - Acme - Slack 🔊")
+            self.assertIsNone(blocks[old_key]["slack_workspace"])
+            self.assertIsNone(blocks[desktop_key]["main_title"])
             for bad in ({"slack_workspace_id": "tworkspace"}, {"slack_workspace": " Acme"}, {"slack_workspace": 3},
                         {"chrome_profile_id": "../Default"}):
                 with self.assertRaises(ValueError):
