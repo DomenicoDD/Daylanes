@@ -507,7 +507,9 @@ enum Focus {
             + "min(ended_at, ?) AS ended_at, closed, project, ignored, keyword, tag, "
             + "CASE WHEN ignored THEN NULL WHEN project IS NOT NULL THEN projects.client ELSE focus_clients.client END AS client, "
             + "focus_github.repo AS github_repo, focus_github.number AS github_pr, "
-            + "focus_context.slack_workspace_id, focus_context.slack_workspace, focus_context.chrome_profile_id FROM focus_blocks "
+            + "focus_context.slack_workspace_id, focus_context.slack_workspace, focus_context.chrome_profile_id, "
+            + "(SELECT title FROM focus_details WHERE focus_details.block_id = focus_blocks.id AND title != '' "
+            + "ORDER BY millis DESC, title LIMIT 1) AS main_title FROM focus_blocks "
             + "LEFT JOIN focus_matches ON focus_matches.block_id = focus_blocks.id "
             + "LEFT JOIN focus_github ON focus_github.block_id = focus_blocks.id "
             + "LEFT JOIN focus_clients ON focus_clients.block_id = focus_blocks.id "
@@ -526,7 +528,7 @@ enum Focus {
             for (key, value) in [("app_id", JSON.null), ("app_name", .string("Toggl Track")), ("closed", .bool(true)),
                                  ("ignored", .bool(false)), ("keyword", .null), ("tag", .null), ("github_repo", .null),
                                  ("github_pr", .null), ("slack_workspace_id", .null), ("slack_workspace", .null),
-                                 ("chrome_profile_id", .null), ("time_source", .string("toggl"))] {
+                                 ("chrome_profile_id", .null), ("main_title", .null), ("time_source", .string("toggl"))] {
                 block.set(key, value)
             }
             blocks.append(block)

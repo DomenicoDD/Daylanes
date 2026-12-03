@@ -32,10 +32,18 @@ struct SlackTrackingContext: Equatable, Sendable {
 
     /// The window title without Slack's unread note ("qa (Channel) - Acme - 1 new item - Slack"),
     /// so channel and workspace rules keep matching while messages are unread.
+    /// Also drops the marks Slack adds around a conversation: "* " for unread messages and a trailing
+    /// speaker for a huddle ("* builds (Channel) - Acme - Slack 🔊").
     static func ruleTitle(_ title: String) -> String {
-        title.components(separatedBy: " - ").filter {
+        var parts = title.components(separatedBy: " - ").filter {
             $0.range(of: #"\A[0-9]+ new items?\z"#, options: [.regularExpression, .caseInsensitive]) == nil
-        }.joined(separator: " - ")
+        }
+        if parts.count >= 2, let last = parts.last, last.hasPrefix("Slack"),
+           last.dropFirst(5).unicodeScalars.allSatisfy({ !CharacterSet.alphanumerics.contains($0) }) {
+            parts[parts.count - 1] = "Slack"
+            parts[0] = parts[0].replacingOccurrences(of: #"\A\*\s+"#, with: "", options: .regularExpression)
+        }
+        return parts.joined(separator: " - ")
     }
 
     static func desktop(_ title: String) -> Self? {

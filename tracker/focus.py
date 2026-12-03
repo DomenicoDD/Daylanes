@@ -325,7 +325,9 @@ def timeline_blocks(conn, since, until):
         "min(ended_at, ?) AS ended_at, closed, project, ignored, keyword, tag, "
         "CASE WHEN ignored THEN NULL WHEN project IS NOT NULL THEN projects.client ELSE focus_clients.client END AS client, "
         "focus_github.repo AS github_repo, focus_github.number AS github_pr, "
-        "focus_context.slack_workspace_id, focus_context.slack_workspace, focus_context.chrome_profile_id FROM focus_blocks "
+        "focus_context.slack_workspace_id, focus_context.slack_workspace, focus_context.chrome_profile_id, "
+        "(SELECT title FROM focus_details WHERE focus_details.block_id = focus_blocks.id AND title != '' "
+        "ORDER BY millis DESC, title LIMIT 1) AS main_title FROM focus_blocks "
         "LEFT JOIN focus_matches ON focus_matches.block_id = focus_blocks.id "
         "LEFT JOIN focus_github ON focus_github.block_id = focus_blocks.id "
         "LEFT JOIN focus_clients ON focus_clients.block_id = focus_blocks.id "
@@ -341,7 +343,7 @@ def timeline_blocks(conn, since, until):
             "app_id": None, "app_name": "Toggl Track", "closed": True, "ignored": False,
             "keyword": None, "tag": None, "github_repo": None, "github_pr": None,
             "slack_workspace_id": None, "slack_workspace": None, "chrome_profile_id": None,
-            "time_source": "toggl",
+            "main_title": None, "time_source": "toggl",
         })
     blocks.sort(key=lambda block: (-block["started_at"], block["id"]))
     return blocks

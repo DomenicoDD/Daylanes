@@ -97,6 +97,11 @@ struct FocusSessionChecks {
         assert(SlackTrackingContext.desktop(unread)?.desktopName == "Acme")
         assert(SlackTrackingContext.ruleTitle(unread) == "qa (Channel) - Acme - Slack")
         assert(SlackTrackingContext.ruleTitle("Threads - Acme - 12 new items - Slack") == "Threads - Acme - Slack")
+        // A huddle adds a speaker after "Slack", and unread conversations start with "* ".
+        assert(SlackTrackingContext.ruleTitle("* builds (Channel) - Acme - Slack 🔊") == "builds (Channel) - Acme - Slack")
+        assert(SlackTrackingContext.desktop("builds (Channel) - Acme - Slack 🔊")?.desktopName == "Acme")
+        assert(SlackTrackingContext.desktop("Slack - Slack Tips - Slackbot") == nil)
+        assert(SlackTrackingContext.ruleTitle("* note - Docs") == "* note - Docs")
         assert(FocusRule.match(rules: [workspaceRule], app: "Slack", appID: SlackTrackingContext.desktopAppID,
                                title: SlackTrackingContext.ruleTitle(unread)) == workspaceRule)
         // A channel rule is more specific than its workspace's rule.
@@ -130,6 +135,10 @@ struct FocusSessionChecks {
         assert(plainTarget.label == "Figma" && !plainTarget.isPartOfApp
                && plainTarget.saveArguments(project: "Design", existing: nil)
                    == ["save-rule", "--field=app", "--keyword=Figma", "--project=Design", "--app-id=com.figma.Desktop"])
+
+        let wholeSlack = AlwaysSendTarget.make(appName: "Slack", appID: SlackTrackingContext.desktopAppID, slack: nil,
+                                               chromeProfileID: nil, chromeProfileName: nil)
+        assert(wholeSlack.label == "all of Slack" && !wholeSlack.isPartOfApp && wholeSlack.keyword == "Slack")
 
         // Codex: the window shows the thread, and the thread's agent work decides the project.
         let threads = CodexThreads.projects([(title: "Assess  CryptoScreen Hardening", project: "Privacy Screen"),

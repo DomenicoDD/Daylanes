@@ -287,10 +287,17 @@ def seed_activity(con, home, zone, today, now):
     con.executemany("INSERT INTO focus_github (block_id, repo, number) VALUES (?, ?, ?)", links)
     # Where in the app the time went: a Slack workspace by client, and a Chrome profile.
     workspaces = {"Lumen app": "Lumen Health", "Northwind web": "Northwind"}
+    # Slack blocks from before today show how older blocks look: only the window title names the workspace.
+    today_start = millis(datetime.combine(today, time(0), tzinfo=zone))
     context = [(block[0], workspaces.get(block[6], "Studio") if block[1] == APPS["slack"][0] else None,
                 "Profile 1" if block[1] == APPS["chrome"][0] else None)
-               for block in blocks if block[1] in (APPS["slack"][0], APPS["chrome"][0])]
+               for block in blocks if block[1] == APPS["chrome"][0]
+               or (block[1] == APPS["slack"][0] and block[3] >= today_start)]
     con.executemany("INSERT INTO focus_context (block_id, slack_workspace, chrome_profile_id) VALUES (?, ?, ?)", context)
+    con.executemany("INSERT INTO focus_details (block_id, title, millis) VALUES (?, ?, ?)",
+                    [(block[0], f"general (Channel) - {workspaces.get(block[6], 'Studio')} - Slack", block[4] - block[3])
+                     for block in blocks if block[1] == APPS["slack"][0]])
+    con.execute("INSERT OR REPLACE INTO settings VALUES ('keep_activity_details', '1')")
     for entry in entries:
         columns = ", ".join(entry)
         con.execute(f"INSERT INTO entries ({columns}) VALUES ({', '.join('?' for _ in entry)})", list(entry.values()))
