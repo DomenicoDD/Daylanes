@@ -392,7 +392,7 @@ struct CoreChecks {
         let projects = try ids.map { try db.first("SELECT project FROM focus_blocks WHERE id = ?", [$0])?["project"].string }
         check(assigned == 2 && projects == ["Build", "Site", nil, nil],
               "agent app blocks take a clear majority project of their agent's nearby work, and nothing else")
-        check(try Focus.assignAgentApps(db, since: start, until: start + 300 * minute, worktreeRepos: { _ in [] }) == 0,
+        try check(try Focus.assignAgentApps(db, since: start, until: start + 300 * minute, worktreeRepos: { _ in [] }) == 0,
               "assigning agent app time twice changes nothing")
     }
 
