@@ -11,7 +11,40 @@ struct FocusSessionChecks {
         FocusObservation(at: origin.addingTimeInterval(elapsed + clockJump), uptime: elapsed, app: app, idle: idle)
     }
 
+    struct Block: TimelineBlock {
+        let id: String
+        let startedAt: Double
+        let endedAt: Double
+        var project: String? = nil
+        var client: String? = nil
+        var ignored = false
+    }
+
+    /// The You lane draws a few readable stretches instead of a chip per app switch.
+    static func timelineGrouping() {
+        let minute = 60_000.0
+        func block(_ id: String, _ from: Double, _ length: Double, project: String? = nil, ignored: Bool = false) -> Block {
+            Block(id: id, startedAt: from * minute, endedAt: (from + length) * minute, project: project, ignored: ignored)
+        }
+        // Short unassigned switches a few minutes apart become one block to review, even when each is
+        // under 30 seconds; a lone short glance stays off the calendar.
+        let review = TimelineGrouping.groups([block("a", 0, 0.3), block("b", 3, 0.4), block("c", 8, 1), block("d", 30, 0.2)])
+        assert(review.map { $0.map(\.id) } == [["a", "b", "c"]])
+        // Project work groups across review time in between, and ends a stretch to review.
+        let mixed = TimelineGrouping.groups([block("p1", 0, 2, project: "Site"), block("r1", 2, 1), block("p2", 4, 2, project: "Site"),
+                                             block("r2", 7, 1)])
+        assert(mixed.map { $0.map(\.id) } == [["p1", "p2"], ["r1"], ["r2"]])
+        // Another project ends the stretch; ignored time groups on its own.
+        let switching = TimelineGrouping.groups([block("s1", 0, 2, project: "Site"), block("o1", 3, 2, project: "Other"),
+                                                 block("s2", 6, 2, project: "Site"), block("i1", 9, 1, ignored: true),
+                                                 block("i2", 12, 1, ignored: true)])
+        assert(switching.map { $0.map(\.id) } == [["s1"], ["o1"], ["s2"], ["i1", "i2"]])
+        // More than ten minutes apart stays apart.
+        assert(TimelineGrouping.groups([block("x", 0, 1, project: "Site"), block("y", 12, 1, project: "Site")]).count == 2)
+    }
+
     static func main() {
+        timelineGrouping()
         var focus = FocusSession()
         assert(focus.observe(observation(0, idle: 118)).isEmpty)
         assert(focus.observe(observation(1, idle: 119)).isEmpty)

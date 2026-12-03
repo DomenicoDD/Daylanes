@@ -380,17 +380,21 @@ struct CoreChecks {
             try db.execute("INSERT INTO entries (id, kind, at, provider, folder) VALUES (?, 'runtime', ?, ?, ?)",
                            ["agent:\(index)", item.0, item.1, item.2])
         }
-        let ids = (0..<4).map { _ in UUID().uuidString.lowercased() }
+        // An hour-long run that started well before a block still counts.
+        try db.execute("INSERT INTO entries (id, kind, at, provider, folder, millis) VALUES ('agent:long', 'runtime', ?, 'claude', "
+                       + "'/work/build', ?)", [start + 100 * minute, 60 * minute])
+        let ids = (0..<5).map { _ in UUID().uuidString.lowercased() }
         func block(_ index: Int, _ app: String, _ from: Int) -> JSON {
             .object([("id", .string(ids[index])), ("app_id", .string(app)), ("app_name", .string("App")),
                      ("started_at", .int(Int64(from))), ("ended_at", .int(Int64(from + minute))), ("closed", .bool(true))])
         }
         try Focus.record(db, .array([block(0, "com.openai.codex", start), block(1, "com.anthropic.claudefordesktop", start + 5 * minute),
                                      block(2, "com.anthropic.claudefordesktop", start + 60 * minute),
-                                     block(3, "com.openai.codex", start + 200 * minute)]))
+                                     block(3, "com.openai.codex", start + 200 * minute),
+                                     block(4, "com.anthropic.claudefordesktop", start + 130 * minute)]))
         let assigned = try Focus.assignAgentApps(db, since: start, until: start + 300 * minute, worktreeRepos: { _ in [] })
         let projects = try ids.map { try db.first("SELECT project FROM focus_blocks WHERE id = ?", [$0])?["project"].string }
-        check(assigned == 2 && projects == ["Build", "Site", nil, nil],
+        check(assigned == 3 && projects == ["Build", "Site", nil, nil, "Build"],
               "agent app blocks take a clear majority project of their agent's nearby work, and nothing else")
         try check(try Focus.assignAgentApps(db, since: start, until: start + 300 * minute, worktreeRepos: { _ in [] }) == 0,
               "assigning agent app time twice changes nothing")
@@ -441,7 +445,10 @@ struct CoreChecks {
 
         // Each block remembers its Slack workspace, so the timeline can offer a rule for that workspace alone.
         let start = Int64(1_790_000_000_000)
-        let ids = (0..<4).map { _ in UUID().uuidString.lowercased() }
+        // An hour-long run that started well before a block still counts.
+        try db.execute("INSERT INTO entries (id, kind, at, provider, folder, millis) VALUES ('agent:long', 'runtime', ?, 'claude', "
+                       + "'/work/build', ?)", [start + 100 * minute, 60 * minute])
+        let ids = (0..<5).map { _ in UUID().uuidString.lowercased() }
         let workspaces: [(JSON, JSON)] = [(.null, .string("Acme - Studio")), (.string("TWORKSPACE"), .null), (.null, .null), (.null, .null)]
         let blocks = ids.enumerated().map { index, id in
             let offset = Int64(index) * 60_000

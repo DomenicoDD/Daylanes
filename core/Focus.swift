@@ -510,7 +510,8 @@ enum Focus {
         guard !blocks.isEmpty else { return 0 }
         let first = blocks.compactMap { $0["started_at"].int }.min() ?? since
         let last = blocks.compactMap { $0["ended_at"].int }.max() ?? until
-        let activity = try EntryStore.entries(db, since: first - agentWindow, until: last + agentWindow,
+        // A run is stored at its start with its length, so look back a day for runs still going.
+        let activity = try EntryStore.entries(db, since: first - agentWindow - 86_400_000, until: last + agentWindow,
                                               worktreeRepos: worktreeRepos)
             .filter { $0.source == .record && $0.project != nil && agentApps.values.contains($0.provider ?? "") }
         var assigned = 0
@@ -519,7 +520,7 @@ enum Focus {
                   let start = block["started_at"].int, let end = block["ended_at"].int else { continue }
             var counts: [String: Int] = [:]
             for entry in activity where entry.provider == provider
-                && entry.at >= start - agentWindow && entry.at < end + agentWindow {
+                && entry.at + max(entry.millis ?? 0, 0) >= start - agentWindow && entry.at < end + agentWindow {
                 counts[entry.project!, default: 0] += 1
             }
             let total = counts.values.reduce(0, +)
@@ -549,7 +550,9 @@ enum Focus {
             + "focus_github.repo AS github_repo, focus_github.number AS github_pr, "
             + "focus_context.slack_workspace_id, focus_context.slack_workspace, focus_context.chrome_profile_id, "
             + "(SELECT title FROM focus_details WHERE focus_details.block_id = focus_blocks.id AND title != '' "
-            + "ORDER BY millis DESC, title LIMIT 1) AS main_title FROM focus_blocks "
+            + "ORDER BY millis DESC, title LIMIT 1) AS main_title, "
+            + "(SELECT address FROM focus_details WHERE focus_details.block_id = focus_blocks.id AND address != '' "
+            + "ORDER BY millis DESC, address LIMIT 1) AS main_address FROM focus_blocks "
             + "LEFT JOIN focus_matches ON focus_matches.block_id = focus_blocks.id "
             + "LEFT JOIN focus_github ON focus_github.block_id = focus_blocks.id "
             + "LEFT JOIN focus_clients ON focus_clients.block_id = focus_blocks.id "
@@ -568,7 +571,7 @@ enum Focus {
             for (key, value) in [("app_id", JSON.null), ("app_name", .string("Toggl Track")), ("closed", .bool(true)),
                                  ("ignored", .bool(false)), ("keyword", .null), ("tag", .null), ("github_repo", .null),
                                  ("github_pr", .null), ("slack_workspace_id", .null), ("slack_workspace", .null),
-                                 ("chrome_profile_id", .null), ("main_title", .null), ("time_source", .string("toggl"))] {
+                                 ("chrome_profile_id", .null), ("main_title", .null), ("main_address", .null), ("time_source", .string("toggl"))] {
                 block.set(key, value)
             }
             blocks.append(block)

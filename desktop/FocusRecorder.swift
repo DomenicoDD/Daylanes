@@ -423,6 +423,7 @@ final class FocusRecorder: NSObject, ObservableObject {
                     row.mainTitle
                 }
                 let tab = row.slackWorkspaceID.flatMap { TabAddress("https://app.slack.com/client/\($0)/") }
+                    ?? row.mainAddress.flatMap(TabAddress.init)
                 let profile = row.chromeProfileID ?? (row.appID == ChromeTabs.bundleID
                     ? row.mainTitle.flatMap { chromeProfileCatalog.profile(forVerifiedWindowTitle: $0)?.id } : nil)
                 if FocusRule.match(rules: rules, app: row.recordedAppName, appID: row.appID, title: title, tab: tab,

@@ -327,7 +327,9 @@ def timeline_blocks(conn, since, until):
         "focus_github.repo AS github_repo, focus_github.number AS github_pr, "
         "focus_context.slack_workspace_id, focus_context.slack_workspace, focus_context.chrome_profile_id, "
         "(SELECT title FROM focus_details WHERE focus_details.block_id = focus_blocks.id AND title != '' "
-        "ORDER BY millis DESC, title LIMIT 1) AS main_title FROM focus_blocks "
+        "ORDER BY millis DESC, title LIMIT 1) AS main_title, "
+        "(SELECT address FROM focus_details WHERE focus_details.block_id = focus_blocks.id AND address != '' "
+        "ORDER BY millis DESC, address LIMIT 1) AS main_address FROM focus_blocks "
         "LEFT JOIN focus_matches ON focus_matches.block_id = focus_blocks.id "
         "LEFT JOIN focus_github ON focus_github.block_id = focus_blocks.id "
         "LEFT JOIN focus_clients ON focus_clients.block_id = focus_blocks.id "
@@ -343,7 +345,7 @@ def timeline_blocks(conn, since, until):
             "app_id": None, "app_name": "Toggl Track", "closed": True, "ignored": False,
             "keyword": None, "tag": None, "github_repo": None, "github_pr": None,
             "slack_workspace_id": None, "slack_workspace": None, "chrome_profile_id": None,
-            "main_title": None, "time_source": "toggl",
+            "main_title": None, "main_address": None, "time_source": "toggl",
         })
     blocks.sort(key=lambda block: (-block["started_at"], block["id"]))
     return blocks
@@ -499,14 +501,16 @@ def assign_agent_apps(conn, since, until):
         return 0
     first = min(row["started_at"] for row in blocks)
     last = max(row["ended_at"] for row in blocks)
-    activity = [entry for entry in store.entries_for(conn, first - AGENT_WINDOW, last + AGENT_WINDOW)
+    # A run is stored at its start with its length, so look back a day for runs still going.
+    activity = [entry for entry in store.entries_for(conn, first - AGENT_WINDOW - 86_400_000, last + AGENT_WINDOW)
                 if entry["project"] is not None and entry["provider"] in AGENT_APPS.values()]
     assigned = 0
     for block in blocks:
         provider = AGENT_APPS[block["app_id"]]
         counts = {}
         for entry in activity:
-            if entry["provider"] == provider and block["started_at"] - AGENT_WINDOW <= entry["at"] < block["ended_at"] + AGENT_WINDOW:
+            if (entry["provider"] == provider and entry["at"] + max(entry["millis"] or 0, 0) >= block["started_at"] - AGENT_WINDOW
+                    and entry["at"] < block["ended_at"] + AGENT_WINDOW):
                 counts[entry["project"]] = counts.get(entry["project"], 0) + 1
         if not counts:
             continue
