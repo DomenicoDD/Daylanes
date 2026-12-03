@@ -253,6 +253,16 @@ def seed_activity(con, home, zone, today, now):
             if pr:
                 pr_project = next(x[0] for x in PRS if x[1] == pr)
                 links.append((block_id, PROJECTS[pr_project]["repo"], pr))
+        # Around lunch: quick switches between mail, chat and notes, each under a minute or two.
+        burst = start_of_day + timedelta(hours=12, minutes=45)
+        for step in range(14):
+            app = ("mail", "slack", "notes", "linear")[step % 4]
+            length = timedelta(seconds=rng.randint(20, 75))
+            if limit and burst + length > limit:
+                break
+            app_id, app_name = APPS[app]
+            blocks.append((str(uuid.uuid4()), app_id, app_name, millis(burst), millis(burst + length), 1, None, 0))
+            burst += length + timedelta(seconds=rng.randint(10, 80))
         for thread_index, (provider, folder, branch, model, hour, turns, gap) in enumerate(agents):
             project, path = folders[folder]
             session = str(uuid.uuid5(uuid.NAMESPACE_URL, f"{day}-{thread_index}-{provider}-{folder}"))
