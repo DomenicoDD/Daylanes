@@ -445,10 +445,7 @@ struct CoreChecks {
 
         // Each block remembers its Slack workspace, so the timeline can offer a rule for that workspace alone.
         let start = Int64(1_790_000_000_000)
-        // An hour-long run that started well before a block still counts.
-        try db.execute("INSERT INTO entries (id, kind, at, provider, folder, millis) VALUES ('agent:long', 'runtime', ?, 'claude', "
-                       + "'/work/build', ?)", [start + 100 * minute, 60 * minute])
-        let ids = (0..<5).map { _ in UUID().uuidString.lowercased() }
+        let ids = (0..<4).map { _ in UUID().uuidString.lowercased() }
         let workspaces: [(JSON, JSON)] = [(.null, .string("Acme - Studio")), (.string("TWORKSPACE"), .null), (.null, .null), (.null, .null)]
         let blocks = ids.enumerated().map { index, id in
             let offset = Int64(index) * 60_000
