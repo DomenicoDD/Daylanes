@@ -269,6 +269,14 @@ struct DayCalendar: View {
         }
 
         var result = [humanColumn(includeImports: false)]
+        let logged = manualBlocks
+        if !logged.isEmpty {
+            let items = Self.laneItems(logged)
+            result.append(Column(
+                id: "logged", title: "Logged time",
+                subtitle: "\(duration(logged.reduce(0.0) { $0 + $1.seconds })) logged by hand",
+                lanes: (items.map(\.lane).max() ?? 0) + 1, items: items))
+        }
         let toggl = togglBlocks
         if !toggl.isEmpty {
             result.append(Column(
@@ -293,6 +301,23 @@ struct DayCalendar: View {
     }
 
     private var togglBlocks: [FocusRow] { day.blocks.filter { $0.timeSource == .toggl } }
+    private var manualBlocks: [FocusRow] { day.blocks.filter { $0.timeSource == .manual } }
+
+    /// Hand-logged entries that overlap sit side by side, each in the first free lane.
+    private static func laneItems(_ rows: [FocusRow]) -> [Item] {
+        var ends: [Double] = []
+        return rows.sorted(by: { ($0.startedAt, $0.id) < ($1.startedAt, $1.id) }).map { row in
+            let lane: Int
+            if let free = ends.firstIndex(where: { $0 <= row.startedAt }) {
+                lane = free
+                ends[free] = row.endedAt
+            } else {
+                lane = ends.count
+                ends.append(row.endedAt)
+            }
+            return Item(id: row.id, start: row.startedAt, end: row.endedAt, lane: lane, kind: .block(row))
+        }
+    }
 
     private func importedItem(_ row: FocusRow) -> Item {
         Item(id: row.id, start: row.startedAt, end: row.endedAt, lane: 0, kind: .block(row))
@@ -309,11 +334,19 @@ struct DayCalendar: View {
             Item(id: rows[0].id, start: rows[0].startedAt, end: rows.map(\.endedAt).max() ?? rows[0].endedAt,
                  lane: 0, kind: rows.count == 1 ? .block(rows[0]) : .session(rows))
         }
+        var lanes = 1
+        if includeImports, !manualBlocks.isEmpty {
+            // Hand-logged time sits beside app time, in lanes of its own.
+            let logged = Self.laneItems(manualBlocks)
+            items += logged.map { Item(id: $0.id, start: $0.start, end: $0.end, lane: $0.lane + 1, kind: $0.kind) }
+            lanes += (logged.map(\.lane).max() ?? 0) + 1
+            summary += " · \(duration(manualBlocks.reduce(0.0) { $0 + $1.seconds })) logged"
+        }
         if includeImports, !togglBlocks.isEmpty {
             items += togglBlocks.map(importedItem)
             summary += " · \(duration(togglBlocks.reduce(0.0) { $0 + $1.seconds })) imported"
         }
-        return Column(id: "you", title: "You", subtitle: summary, lanes: 1, items: items)
+        return Column(id: "you", title: "You", subtitle: summary, lanes: lanes, items: items)
     }
 
     private func agentColumn(_ provider: String, _ rows: [AgentThread]) -> Column {
@@ -647,6 +680,12 @@ struct DayCalendar: View {
                     inspector.close()
                     editing.classify(rows.filter(\.closed), arguments)
                 }
+            case let .block(row) where row.timeSource == .manual:
+                details(title: row.project ?? "Logged time", lines: [
+                    rangeText(item),
+                    ["Logged by hand", row.tag.map(\.capitalized), row.mainTitle].compactMap { $0 }.joined(separator: " · "),
+                    row.client ?? "",
+                ].filter { !$0.isEmpty })
             case let .block(row):
                 details(title: row.project ?? "Toggl Track", lines: [rangeText(item), "Imported from Toggl Track",
                                                                        "Re-import from Settings → Integrations to change it."])
@@ -681,6 +720,11 @@ struct DayCalendar: View {
 
     private func appearance(_ item: Item) -> Appearance {
         switch item.kind {
+        case let .block(row) where row.timeSource == .manual:
+            let tint = ProjectColor.color(for: row.project)
+            return Appearance(title: row.project ?? "Logged time",
+                              subtitle: ["Logged", row.tag.map(\.capitalized), row.mainTitle].compactMap { $0 }.joined(separator: " · "),
+                              tint: tint, fill: tint.opacity(0.14), dashed: false)
         case let .block(row) where row.timeSource == .toggl:
             let tint = ProjectColor.color(for: row.project)
             return Appearance(title: row.project ?? "Toggl entry", subtitle: "Toggl · imported",

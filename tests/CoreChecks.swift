@@ -615,6 +615,13 @@ struct CoreChecks {
         check(before["unassigned_focus_millis"].intValue == 5 * minute, "review time excludes ignored blocks")
         let day = try JSON.parse(try run("focus", "timeline", "--day=2026-11-24", "--with-human-time"))
         check(day["logged_human_millis"] == before["daily_human_millis"]["2026-11-24"], "Timeline and Overview agree for the same day")
+        let logged = { (day: JSON) in day["blocks"].arrayValue?.filter { $0["time_source"] == .string("manual") } ?? [] }
+        let lateLog = logged(day), earlyLog = logged(try JSON.parse(try run("focus", "timeline", "--day=2026-11-25")))
+        check(lateLog.count == 1 && lateLog[0]["started_at"].intValue == midnight - minute
+              && lateLog[0]["ended_at"].intValue == midnight && lateLog[0]["project"] == .string("Site"),
+              "logged time is drawn from its start time")
+        check(earlyLog.count == 1 && earlyLog[0]["started_at"].intValue == midnight
+              && earlyLog[0]["ended_at"].intValue == midnight + 11 * minute, "logged time past midnight continues the next day")
 
         expectError("still being recorded") {
             _ = try run("focus", "classify", "review-one", "--ignore", "--also=recording")
