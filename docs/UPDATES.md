@@ -11,7 +11,8 @@ deploy that updates the download page.
 
 ## When the app checks
 
-- 10 seconds after the main window opens, then every 6 hours while the app runs.
+- 10 seconds after the main window opens, then every hour while the app runs, and shortly after the
+  Mac wakes from sleep.
 - When someone chooses **Daylanes > Check for Updates…**. This always answers: "up to date",
   "version X is available", or "couldn't check".
 
@@ -81,7 +82,8 @@ and anything after a hyphen is ignored.
 1. Build, notarize and upload both DMGs to R2 (`bin/release arm64`, `bin/release x86_64`).
 2. In the website repository, update the download page links **and** `site/updates/latest.json`
    in the same PR.
-3. Deploy the site. Running copies notice the update within 6 hours, or at their next launch.
+3. Deploy the site. Running copies (0.4.11 and later) notice the update within an hour, or at their next launch. Older
+   copies check every 6 hours.
 
 Publish the feed only after the DMGs are reachable, or the Download button leads to a 404.
 

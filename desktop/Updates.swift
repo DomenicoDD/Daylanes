@@ -1,8 +1,8 @@
 import AppKit
 import SwiftUI
 
-/// Looks for a newer Daylanes on daylanes.app: shortly after launch, then every six hours while the
-/// app runs, and whenever someone chooses Check for Updates… in the app menu. The request carries no
+/// Looks for a newer Daylanes on daylanes.app: shortly after launch, then every hour while the app
+/// runs, right after the Mac wakes, and whenever someone chooses Check for Updates… in the app menu. The request carries no
 /// install ID or licence key. A newer version shows a small notice at the bottom of the sidebar.
 ///
 /// Official builds then download and check the new version in the background (UpdateInstaller). Once
@@ -32,7 +32,10 @@ final class UpdateChecker: ObservableObject {
     /// Set by Install and Restart in the update alert: restart as soon as the download is checked.
     private var restartWhenReady = false
     private var readyVersion: String?
-    private let interval: TimeInterval = 6 * 3600
+    private let interval: TimeInterval = 3600
+    /// When the last background check started, so waking the Mac doesn't check again straight away.
+    private var lastCheck: Date?
+    private var activeObserver: NSObjectProtocol?
 
     var installedVersion: String {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
@@ -50,13 +53,30 @@ final class UpdateChecker: ObservableObject {
     func start() {
         guard !started else { return }
         started = true
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
+        ) { _ in
+            Task { @MainActor in
+                // Give the network a moment to come back after sleep.
+                try? await Task.sleep(for: .seconds(30))
+                UpdateChecker.shared.checkInBackground(ifOlderThan: 15 * 60)
+            }
+        }
         Task {
             try? await Task.sleep(for: .seconds(10))
             while true {
-                _ = try? await fetch()
-                try? await Task.sleep(for: .seconds(interval))
+                checkInBackground(ifOlderThan: interval - 60)
+                // Short naps, so a Mac that slept through the hour still checks soon after it wakes.
+                try? await Task.sleep(for: .seconds(10 * 60))
             }
         }
+    }
+
+    /// A quiet check: a newer version only shows the sidebar notice and starts downloading.
+    private func checkInBackground(ifOlderThan age: TimeInterval) {
+        if let lastCheck, Date().timeIntervalSince(lastCheck) < age { return }
+        lastCheck = Date()
+        Task { _ = try? await fetch() }
     }
 
     /// Check for Updates…: always answers, even when nothing is new or the check fails.
@@ -162,7 +182,7 @@ final class UpdateChecker: ObservableObject {
                 }
                 install = .ready(app)
                 readyVersion = feed.version
-                if restartWhenReady { restartToUpdate() }
+                if restartWhenReady { restartToUpdate() } else { offerOnce(feed) }
             } catch {
                 install = .failed(error.localizedDescription)
                 preparing = nil
@@ -179,6 +199,29 @@ final class UpdateChecker: ObservableObject {
                 }
             }
         }
+    }
+
+    /// Once a background download is ready, asks once per version whether to restart now. Waits until
+    /// Daylanes is in front, so the question never pops up over another app. The sidebar notice stays.
+    private func offerOnce(_ feed: UpdateFeed) {
+        let key = "UpdateOfferedVersion"
+        guard UserDefaults.standard.string(forKey: key) != feed.version else { return }
+        guard NSApp.isActive else {
+            guard activeObserver == nil else { return }
+            activeObserver = NotificationCenter.default.addObserver(
+                forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main
+            ) { _ in
+                Task { @MainActor in
+                    let updates = UpdateChecker.shared
+                    if let observer = updates.activeObserver { NotificationCenter.default.removeObserver(observer) }
+                    updates.activeObserver = nil
+                    if updates.isReady, let latest = updates.available { updates.offerOnce(latest) }
+                }
+            }
+            return
+        }
+        UserDefaults.standard.set(feed.version, forKey: key)
+        show(feed)
     }
 
     /// Quits Daylanes; a helper swaps in the new version and opens it again.
@@ -228,12 +271,39 @@ final class UpdateChecker: ObservableObject {
     }
 }
 
-/// Check for Updates… under About Daylanes in the app menu.
+/// About Daylanes (with who makes it and how to reach them) and Check for Updates… in the app menu.
 struct UpdateCommands: Commands {
     var body: some Commands {
-        CommandGroup(after: .appInfo) {
+        CommandGroup(replacing: .appInfo) {
+            Button("About Daylanes") { AboutPanel.show() }
             Button("Check for Updates…") { UpdateChecker.shared.checkNow() }
         }
+    }
+}
+
+/// The standard About window, plus the maker, website and support address under the version. The
+/// copyright line comes from NSHumanReadableCopyright in Info.plist.
+@MainActor
+enum AboutPanel {
+    static func show() {
+        let style = NSMutableParagraphStyle()
+        style.alignment = .center
+        let base: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 11),
+            .foregroundColor: NSColor.secondaryLabelColor,
+            .paragraphStyle: style,
+        ]
+        let credits = NSMutableAttributedString(string: "Made by Domenico Marco Di Donna\n", attributes: base)
+        func link(_ title: String, _ url: String) -> NSAttributedString {
+            var attributes = base
+            attributes[.link] = URL(string: url)
+            return NSAttributedString(string: title, attributes: attributes)
+        }
+        credits.append(link("daylanes.app", "https://daylanes.app"))
+        credits.append(NSAttributedString(string: "  ·  ", attributes: base))
+        credits.append(link("support@daylanes.app", "mailto:support@daylanes.app"))
+        NSApp.activate()
+        NSApp.orderFrontStandardAboutPanel(options: [.credits: credits])
     }
 }
 
