@@ -37,12 +37,13 @@ final class TrackerLifecycle: NSObject, NSApplicationDelegate {
 }
 
 enum TimeSource: String, Decodable, CaseIterable {
-    case automatic, toggl
+    case automatic, toggl, manual
 
     var label: String {
         switch self {
         case .automatic: "Auto-tracked"
         case .toggl: "Toggl Track"
+        case .manual: "Logged time"
         }
     }
 
@@ -50,11 +51,20 @@ enum TimeSource: String, Decodable, CaseIterable {
         switch self {
         case .automatic: "app"
         case .toggl: "arrow.down.circle"
+        case .manual: "pencil.circle"
         }
     }
 
+    /// Imported and hand-logged time is shown by project, not by app, and can't be reassigned here.
+    var isEntered: Bool { self != .automatic }
     var calendarLabel: String { self == .toggl ? "\(label) · Imported" : label }
-    var calendarTint: Color { self == .toggl ? .teal : .accentColor }
+    var calendarTint: Color {
+        switch self {
+        case .automatic: .accentColor
+        case .toggl: .teal
+        case .manual: .indigo
+        }
+    }
 }
 
 struct FocusRow: Decodable, Identifiable {
@@ -107,6 +117,7 @@ struct FocusRow: Decodable, Identifiable {
     }
     var tint: Color {
         if timeSource == .toggl { return .teal }
+        if timeSource == .manual { return ProjectColor.color(for: project) }
         if ignored { return .secondary }
         return project.map { ProjectColor.color(for: $0) } ?? .orange
     }
@@ -204,11 +215,11 @@ private struct FocusEntryGroup: Identifiable {
     let id: Key
     let entries: [FocusRow]
 
-    var title: String { id.source == .toggl ? id.project ?? entries[0].appName : entries[0].appName }
+    var title: String { id.source.isEntered ? id.project ?? entries[0].appName : entries[0].appName }
     var subtitle: String {
         let status = id.ignored ? "Ignored" : id.project ?? id.client.map { "\($0) · Project unassigned" } ?? "To review"
         let count = entries.count == 1 ? "1 entry" : "\(entries.count) entries"
-        var parts = [id.source == .toggl ? id.source.label : status, count]
+        var parts = [id.source.isEntered ? id.source.label : status, count]
         if entries.contains(where: { !$0.closed }) { parts.append("In progress") }
         return parts.joined(separator: " · ")
     }
@@ -618,7 +629,7 @@ struct FocusTimeline: View {
             Image(systemName: block.timeSource.icon)
                 .frame(width: 18).foregroundStyle(block.tint).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
-                Text(block.timeSource == .toggl ? block.project ?? block.appName : block.appName)
+                Text(block.timeSource.isEntered ? block.project ?? block.appName : block.appName)
                     .fontWeight(.medium).lineLimit(1)
                 Text(blockDescription(block))
                     .font(.caption).foregroundStyle(.secondary).lineLimit(1)
@@ -684,6 +695,9 @@ struct FocusTimeline: View {
     private func blockDescription(_ block: FocusRow) -> String {
         let source = block.timeSource.label
         if block.timeSource == .toggl { return block.timeSource.calendarLabel }
+        if block.timeSource == .manual {
+            return [block.timeSource.label, block.tag.map(\.capitalized), block.mainTitle].compactMap { $0 }.joined(separator: " · ")
+        }
         if block.ignored { return "\(source) · Ignored" }
         if !block.closed { return "\(source) · In progress" }
         return [source, block.assignmentLabel, block.tag].compactMap { $0 }.joined(separator: " · ")

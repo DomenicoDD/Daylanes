@@ -292,12 +292,16 @@ struct EntryEditor: View {
     let project: Project
     let isExpense: Bool
     let currency: String
-    let save: (String, String, String, Bool) -> Void
+    /// Amount or minutes, description or activity, task, reimbursable, and for time the moment it started.
+    let save: (String, String, String, Bool, Date?) -> Void
     @State private var amount = ""
     @State private var description = ""
     @State private var activity = "other"
     @State private var task = ""
     @State private var reimbursable = false
+    /// When the logged time started. Until you change it, it follows the duration so the block ends now.
+    @State private var start = EntryEditor.endingNow(minutes: 0)
+    @State private var startEdited = false
 
     private static let durations: [(String, Int)] = [("15 min", 15), ("30 min", 30), ("1 h", 60), ("2 h", 120)]
     private static let activities: [(String, String)] = [("prompting", "Prompting"), ("reviewing", "Reviewing"), ("other", "Other")]
@@ -311,7 +315,8 @@ struct EntryEditor: View {
 
     private var subtitle: String {
         [isExpense ? "Log expense" : "Log human time", project.client,
-         Date().formatted(.dateTime.weekday(.wide).day().month(.wide))].compactMap { $0 }.joined(separator: " · ")
+         (isExpense ? Date() : start).formatted(.dateTime.weekday(.wide).day().month(.wide))]
+            .compactMap { $0 }.joined(separator: " · ")
     }
 
     private var canSave: Bool {
@@ -319,11 +324,53 @@ struct EntryEditor: View {
         return isExpense ? !description.trimmed.isEmpty : (Double(value) ?? 0) > 0
     }
 
+    private var minutes: Double { normalizedAmount(amount).flatMap(Double.init) ?? 0 }
+
+    /// The start that makes a block of `minutes` end at the current time, on a 5-minute mark.
+    static func endingNow(minutes: Double, now: Date = Date()) -> Date {
+        let begin = now.addingTimeInterval(-minutes * 60)
+        let step = 5.0 * 60
+        return Date(timeIntervalSince1970: (begin.timeIntervalSince1970 / step).rounded(.down) * step)
+    }
+
+    private var endNote: String {
+        let end = start.addingTimeInterval(minutes * 60)
+        let time = end.formatted(date: .omitted, time: .shortened)
+        if Calendar.current.isDate(end, inSameDayAs: start) { return "ends \(time)" }
+        return "ends \(end.formatted(.dateTime.weekday(.abbreviated))) \(time)"
+    }
+
+    /// The day part of `start`, keeping its time of day.
+    private var day: Binding<Date> {
+        Binding(get: { start }, set: { value in
+            let calendar = Calendar.current
+            let time = calendar.dateComponents([.hour, .minute], from: start)
+            var parts = calendar.dateComponents([.year, .month, .day], from: value)
+            parts.hour = time.hour
+            parts.minute = time.minute
+            start = calendar.date(from: parts) ?? value
+            startEdited = true
+        })
+    }
+
+    /// The time-of-day part of `start`, keeping its day.
+    private var time: Binding<Date> {
+        Binding(get: { start }, set: { value in
+            let calendar = Calendar.current
+            let time = calendar.dateComponents([.hour, .minute], from: value)
+            var parts = calendar.dateComponents([.year, .month, .day], from: start)
+            parts.hour = time.hour
+            parts.minute = time.minute
+            start = calendar.date(from: parts) ?? value
+            startEdited = true
+        })
+    }
+
     var body: some View {
         SheetFrame(title: project.name, dot: ProjectColor.color(for: project.name), subtitle: subtitle,
                    primary: isExpense ? "Log expense" : "Log time", canSubmit: canSave, submit: {
             if let value = normalizedAmount(amount) {
-                save(value, isExpense ? description.trimmed : activity, task.trimmed, reimbursable)
+                save(value, isExpense ? description.trimmed : activity, task.trimmed, reimbursable, isExpense ? nil : start)
             }
         }) {
             if isExpense {
@@ -337,6 +384,15 @@ struct EntryEditor: View {
                     .frame(width: 150)
                 }
             } else {
+                HStack(alignment: .top, spacing: 12) {
+                    SheetField(label: "Date") {
+                        SheetDateField(label: "Date", selection: day, components: .date)
+                    }
+                    SheetField(label: "Start", note: endNote) {
+                        SheetDateField(label: "Start time", selection: time, components: .hourAndMinute)
+                    }
+                    .frame(width: 170)
+                }
                 SheetField(label: "Duration") {
                     HStack(spacing: 8) {
                         SheetTextField(placeholder: "0", text: $amount, numeric: true, autofocus: true)
@@ -364,6 +420,9 @@ struct EntryEditor: View {
                 SheetOption(title: "Reimbursable", detail: "Marked as reimbursable in CSV exports and invoices.",
                             isOn: $reimbursable)
             }
+        }
+        .onChange(of: amount) { _, _ in
+            if !startEdited { start = Self.endingNow(minutes: minutes) }
         }
     }
 }

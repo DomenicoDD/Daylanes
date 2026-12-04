@@ -246,6 +246,24 @@ struct SheetTextField: View {
     }
 }
 
+/// A date or time in the shared field box, typed or stepped with the arrow keys.
+struct SheetDateField: View {
+    let label: String
+    @Binding var selection: Date
+    let components: DatePickerComponents
+
+    var body: some View {
+        DatePicker(label, selection: $selection, displayedComponents: components)
+            .labelsHidden()
+            .datePickerStyle(.stepperField)
+            .font(.system(size: 14))
+            .monospacedDigit()
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .modifier(FieldBox(focused: false))
+            .accessibilityLabel(label)
+    }
+}
+
 /// A field-shaped pop-up menu. Options come in groups separated by dividers.
 struct SheetMenu<Value: Hashable>: View {
     @Binding var selection: Value
