@@ -123,6 +123,22 @@ final class Database {
         }
     }
 
+    /// Copies the whole database into a new owner-only file with SQLite's online backup.
+    func backup(to destination: String) throws {
+        let descriptor = Darwin.open(destination, O_CREAT | O_EXCL | O_WRONLY, 0o600)
+        guard descriptor >= 0 else { throw SQLiteError(code: SQLITE_CANTOPEN, message: "Couldn't create \(destination)") }
+        close(descriptor)
+        var target: OpaquePointer?
+        defer { sqlite3_close(target) }
+        guard sqlite3_open(destination, &target) == SQLITE_OK,
+              let backup = sqlite3_backup_init(target, "main", handle, "main") else {
+            throw SQLiteError(code: SQLITE_CANTOPEN, message: target.map { String(cString: sqlite3_errmsg($0)) } ?? "backup failed")
+        }
+        let status = sqlite3_backup_step(backup, -1)
+        sqlite3_backup_finish(backup)
+        guard status == SQLITE_DONE else { throw SQLiteError(code: status, message: "The backup could not be written") }
+    }
+
     var inTransaction: Bool { sqlite3_get_autocommit(handle) == 0 }
     var changes: Int { Int(sqlite3_changes(handle)) }
 

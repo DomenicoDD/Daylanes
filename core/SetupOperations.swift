@@ -29,6 +29,11 @@ enum SetupOperations {
             try Store.unmapRepo(db, project: try p.required("project"), repo: try p.required("repo"))
             return .null
         },
+        EngineOperation(name: "merge_project", summary: "Move all of a project's work and setup into another project, then remove it.",
+                        effect: .guarded) { params, db, _ in
+            let p = Params(params)
+            return try ProjectMerge.merge(db, source: try p.required("project"), into: try p.required("into"))
+        },
         EngineOperation(name: "list_clients", summary: "Client names.", effect: .read) { _, db, _ in
             .strings(try Store.clientList(db))
         },

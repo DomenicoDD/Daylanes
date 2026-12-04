@@ -70,6 +70,8 @@ enum CLI {
         ], required: ["--kind"], operation: "save_project", output: .none),
         Command(words: ["project", "map"], positionals: ["project", "folder"], operation: "map_folder", output: .none),
         Command(words: ["project", "unmap"], positionals: ["project", "folder"], operation: "unmap_folder", output: .none),
+        Command(words: ["project", "merge"], positionals: ["project"], options: ["--into": .value("into")],
+                required: ["--into"], operation: "merge_project"),
         Command(words: ["project", "map-repo"], positionals: ["project", "repo"], operation: "map_repo", output: .none),
         Command(words: ["project", "unmap-repo"], positionals: ["project", "repo"], operation: "unmap_repo", output: .none),
         Command(words: ["project", "list"], operation: "list_projects"),

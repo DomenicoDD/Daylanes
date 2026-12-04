@@ -110,6 +110,18 @@ enum ProviderUsage {
         }
     }
 
+    /// Points every key assigned to `source` at `target` (merging projects).
+    static func moveAssignments(_ db: Database, from source: String, to target: String) throws {
+        for provider in AIProvider.allCases {
+            var assignments = try routes(db, provider)
+            guard assignments.values.contains(where: { $0.project == source }) else { continue }
+            for (key, value) in assignments where value.project == source {
+                assignments[key] = Attribution(project: target, alias: value.alias)
+            }
+            try save(db, routesKey(provider), assignments)
+        }
+    }
+
     static func replace(_ db: Database, provider: AIProvider, cache: Cache) throws {
         try save(db, cacheKey(provider), cache)
     }

@@ -103,8 +103,9 @@ class TrackerTests(unittest.TestCase):
             self.assertEqual(reports.report(conn, project="Personal", **WINDOW)["totals"]["agents"]["codex"]["tokens"]["input"], 50)
 
     def test_repository_assignment_follows_every_clone_but_not_a_shared_folder(self):
-        workspace = self.root / "workspace"
-        clones = [workspace / "release-1" / "App", workspace / "pr-2" / "App", self.root / "elsewhere" / "app"]
+        root = self.root.resolve()  # macOS: /var is /private/var, and mapped folders are stored resolved
+        workspace = root / "workspace"
+        clones = [workspace / "release-1" / "App", workspace / "pr-2" / "App", root / "elsewhere" / "app"]
         for clone in clones:
             clone.mkdir(parents=True)
             subprocess.run(["git", "init", "-q", str(clone)], check=True)
@@ -147,7 +148,7 @@ class TrackerTests(unittest.TestCase):
                               [str(later)])
 
     def test_repository_assignment_leaves_work_another_route_claims(self):
-        clones = [self.root / "one" / "App", self.root / "two" / "App"]
+        clones = [self.root.resolve() / "one" / "App", self.root.resolve() / "two" / "App"]
         for clone in clones:
             clone.mkdir(parents=True)
             subprocess.run(["git", "init", "-q", str(clone)], check=True)

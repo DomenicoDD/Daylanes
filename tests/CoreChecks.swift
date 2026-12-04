@@ -39,6 +39,7 @@ struct CoreChecks {
         try slackWorkspaceClients()
         try agentAppTime()
         try repositoryAssignment()
+        try projectMerge()
         try trackingRuleSaves()
         try timelineTime()
         try ledger()
@@ -447,7 +448,7 @@ struct CoreChecks {
         check(found[clones[2]] == "Mapped", "a folder mapped to another project keeps its mapping")
         check(found[workspace] == .some(nil) && found[workspace + "/notes"] == .some(nil),
               "the shared folder around the clones is not claimed")
-        check(try db.first("SELECT count(*) AS n FROM folders WHERE project = 'App'")?["n"].int == 0,
+        try check(try db.first("SELECT count(*) AS n FROM folders WHERE project = 'App'")?["n"].int == 0,
               "a repository assignment does not map the clone's folder")
         let later = workspace + "/release-3/App"
         try clone(later, "https://github.com/acme/app")
@@ -458,6 +459,56 @@ struct CoreChecks {
         try Store.unmapRepo(db, project: "App", repo: "acme/app")
         found = try projects()
         check(found[later] == .some(nil), "removing the rule leaves new work unassigned")
+    }
+
+    /// Merging a project moves its work and setup into the target and removes it; the target keeps its own
+    /// single values, and a diary day both projects wrote keeps both texts.
+    static func projectMerge() throws {
+        let db = try Database(path: ":memory:")
+        try db.script("PRAGMA foreign_keys = ON")
+        try db.script(Schema.tables)
+        try Store.createProject(db, name: "Tracker", client: nil, kind: "personal", folder: "/work/tracker")
+        try Store.createProject(db, name: "Daylanes", client: nil, kind: "personal", folder: "/work/daylanes")
+        try db.execute("INSERT INTO entries (id, kind, at, project) VALUES ('t1', 'human', 1, 'Tracker')")
+        try db.execute("INSERT INTO focus_blocks (id, app_id, app_name, started_at, ended_at, closed, project) "
+                       + "VALUES ('b1', 'a', 'A', 1, 2, 1, 'Tracker')")
+        try db.execute("INSERT INTO github_projects (project, repo) VALUES ('Tracker', 'acme/tracker')")
+        try db.execute("INSERT INTO github_prs (project, number, branch, title, state, url) "
+                       + "VALUES ('Tracker', 7, 'b', 'T', 'open', 'u')")
+        try db.execute("INSERT INTO billing_terms (scope, name, human_cents) VALUES ('project', 'Tracker', 100), "
+                       + "('project', 'Daylanes', 200)")
+        try db.execute("INSERT INTO appearance (scope, name, color) VALUES ('project', 'Tracker', 'red')")
+        try db.execute("INSERT INTO diary_entries (project, work_date, window, through, revision, content) VALUES "
+                       + "('Tracker', '2026-11-20', 'w', 1, 1, 'old notes'), ('Daylanes', '2026-11-20', 'w', 1, 1, 'new notes'), "
+                       + "('Tracker', '2026-11-19', 'w', 1, 1, 'only old')")
+        expectError("another project") { _ = try ProjectMerge.merge(db, source: "Daylanes", into: "Daylanes") }
+        let result = try ProjectMerge.merge(db, source: "Tracker", into: "Daylanes")
+        check(result["moved"]["entries"].intValue == 1 && result["moved"]["diary_days_combined"].intValue == 1,
+              "a merge reports what it moved")
+        try check(try db.first("SELECT 1 FROM projects WHERE name = 'Tracker'") == nil, "the merged project is removed")
+        try check(try db.first("SELECT project FROM entries WHERE id = 't1'")?["project"].string == "Daylanes"
+                  && db.first("SELECT project FROM focus_blocks WHERE id = 'b1'")?["project"].string == "Daylanes",
+                  "time moves to the target")
+        try check(try db.query("SELECT path FROM folders WHERE project = 'Daylanes' ORDER BY path").compactMap { $0["path"].string }
+                  == ["/work/daylanes", "/work/tracker"], "folders move to the target")
+        try check(try db.first("SELECT repo FROM github_projects WHERE project = 'Daylanes'")?["repo"].string == "acme/tracker"
+                  && db.first("SELECT project FROM github_prs WHERE number = 7")?["project"].string == "Daylanes",
+                  "an unlinked target takes the GitHub link and its pull requests")
+        try check(try db.first("SELECT human_cents FROM billing_terms WHERE name = 'Daylanes'")?["human_cents"].int == 200
+                  && db.first("SELECT 1 FROM billing_terms WHERE name = 'Tracker'") == nil, "the target keeps its own billing")
+        try check(try db.first("SELECT color FROM appearance WHERE name = 'Daylanes'")?["color"].string == "red",
+                  "a value only the merged project had moves over")
+        try check(try db.first("SELECT content FROM diary_entries WHERE project = 'Daylanes' AND work_date = '2026-11-20'")?["content"]
+                  .string == "new notes\n\n---\n\nold notes", "a diary day written for both keeps both texts")
+        try check(try db.first("SELECT content FROM diary_entries WHERE project = 'Daylanes' AND work_date = '2026-11-19'")?["content"]
+                  .string == "only old", "other diary days move as they are")
+        // A linked target keeps its link; the merged project's repository becomes a repository rule.
+        try Store.createProject(db, name: "Site", client: nil, kind: "personal", folder: nil)
+        try db.execute("INSERT INTO github_projects (project, repo) VALUES ('Site', 'acme/site')")
+        _ = try ProjectMerge.merge(db, source: "Site", into: "Daylanes")
+        try check(try db.first("SELECT project FROM repo_projects WHERE repo = 'acme/site'")?["project"].string == "Daylanes"
+                  && db.first("SELECT repo FROM github_projects WHERE project = 'Daylanes'")?["repo"].string == "acme/tracker",
+                  "a linked target keeps its link and gains the other repository as a rule")
     }
 
     static func slackWorkspaceClients() throws {
