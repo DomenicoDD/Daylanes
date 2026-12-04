@@ -106,7 +106,11 @@ final class UpdateChecker: ObservableObject {
         if isReady { restartToUpdate() } else { show(feed) }
     }
 
+    /// The last version whose dialog was shown, so the automatic prompt doesn't repeat one already seen.
+    private static let offeredKey = "UpdateOfferedVersion"
+
     func show(_ feed: UpdateFeed) {
+        UserDefaults.standard.set(feed.version, forKey: Self.offeredKey)
         let alert = NSAlert()
         alert.messageText = "Daylanes \(feed.version) is available"
         var text = "You have \(installedVersion)."
@@ -204,8 +208,7 @@ final class UpdateChecker: ObservableObject {
     /// Once a background download is ready, asks once per version whether to restart now. Waits until
     /// Daylanes is in front, so the question never pops up over another app. The sidebar notice stays.
     private func offerOnce(_ feed: UpdateFeed) {
-        let key = "UpdateOfferedVersion"
-        guard UserDefaults.standard.string(forKey: key) != feed.version else { return }
+        guard UserDefaults.standard.string(forKey: Self.offeredKey) != feed.version else { return }
         guard NSApp.isActive else {
             guard activeObserver == nil else { return }
             activeObserver = NotificationCenter.default.addObserver(
@@ -220,7 +223,6 @@ final class UpdateChecker: ObservableObject {
             }
             return
         }
-        UserDefaults.standard.set(feed.version, forKey: key)
         show(feed)
     }
 
