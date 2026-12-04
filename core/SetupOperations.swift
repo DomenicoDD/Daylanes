@@ -18,6 +18,17 @@ enum SetupOperations {
             try Store.unmapFolder(db, project: try p.required("project"), folder: try p.required("folder"))
             return .null
         },
+        EngineOperation(name: "map_repo", summary: "Send all work in a GitHub repository, in any folder, to a project.",
+                        effect: .config) { params, db, _ in
+            let p = Params(params)
+            try Store.mapRepo(db, project: try p.required("project"), repo: try p.required("repo"))
+            return .null
+        },
+        EngineOperation(name: "unmap_repo", summary: "Stop sending a repository's work to a project.", effect: .config) { params, db, _ in
+            let p = Params(params)
+            try Store.unmapRepo(db, project: try p.required("project"), repo: try p.required("repo"))
+            return .null
+        },
         EngineOperation(name: "list_clients", summary: "Client names.", effect: .read) { _, db, _ in
             .strings(try Store.clientList(db))
         },

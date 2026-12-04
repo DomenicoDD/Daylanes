@@ -102,6 +102,50 @@ class TrackerTests(unittest.TestCase):
         with store.database(self.db) as conn:
             self.assertEqual(reports.report(conn, project="Personal", **WINDOW)["totals"]["agents"]["codex"]["tokens"]["input"], 50)
 
+    def test_repository_assignment_follows_every_clone_but_not_a_shared_folder(self):
+        workspace = self.root / "workspace"
+        clones = [workspace / "release-1" / "App", workspace / "pr-2" / "App", self.root / "elsewhere" / "app"]
+        for clone in clones:
+            clone.mkdir(parents=True)
+            subprocess.run(["git", "init", "-q", str(clone)], check=True)
+            subprocess.run(["git", "-C", str(clone), "remote", "add", "origin", "git@github.com:Acme/App.git"], check=True)
+        other = workspace / "notes"
+        other.mkdir()
+        with store.database(self.db) as conn:
+            at = store.parse_at(STAMP)
+            store.create_project(conn, "App", None, "personal", None)
+            store.create_project(conn, "Mapped", None, "personal", str(clones[2]))
+            for index, folder in enumerate([*clones, workspace, other]):
+                store.add_entry(conn, dict(id=f"e{index}", kind="usage", provider="claude", model="m", input=1,
+                                           folder=str(folder), branch="HEAD", at=at))
+        with store.database(self.db) as conn:
+            result = desktop.assign_group(conn, "App", "claude", str(clones[0]), "HEAD", None, None,
+                                          save_repo=True, **WINDOW)
+            self.assertEqual(result, {"assigned": 2, "repo": "acme/app"})
+        with store.database(self.db) as conn:
+            snapshot = desktop.snapshot(conn, **WINDOW)
+            projects = {row["folder"]: row["project"] for row in snapshot["activity"]}
+            self.assertEqual(projects[str(clones[0])], "App")
+            self.assertEqual(projects[str(clones[1])], "App")
+            # A folder mapped to another project keeps it, and the shared parent folder is not claimed.
+            self.assertEqual(projects[str(clones[2])], "Mapped")
+            self.assertIsNone(projects[str(workspace)])
+            self.assertIsNone(projects[str(other)])
+            self.assertEqual(next(p for p in snapshot["projects"] if p["name"] == "App")["repos"], ["acme/app"])
+            self.assertEqual(conn.execute("SELECT count(*) FROM folders WHERE project = 'App'").fetchone()[0], 0)
+        later = workspace / "release-3" / "App"
+        later.mkdir(parents=True)
+        subprocess.run(["git", "init", "-q", str(later)], check=True)
+        subprocess.run(["git", "-C", str(later), "remote", "add", "origin", "https://github.com/acme/app"], check=True)
+        with store.database(self.db) as conn:
+            store.add_entry(conn, dict(id="new", kind="usage", provider="claude", model="m", input=1,
+                                       folder=str(later), branch="HEAD", at=store.parse_at(LATER)))
+            self.assertEqual({row["folder"]: row["project"] for row in desktop.snapshot(conn, **WINDOW)["activity"]}
+                             [str(later)], "App")
+            store.unmap_repo(conn, "App", "acme/app")
+            self.assertIsNone({row["folder"]: row["project"] for row in desktop.snapshot(conn, **WINDOW)["activity"]}
+                              [str(later)])
+
     def test_group_assignment_and_export_preserve_accounting_boundaries(self):
         with store.database(self.db) as conn:
             store.set_setting(conn, "timezone", "Europe/Rome")

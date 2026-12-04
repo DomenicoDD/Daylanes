@@ -1283,7 +1283,7 @@ struct Dashboard: View {
         let sources = project.folderSources ?? project.folders.map { FolderSource(path: $0, repo: nil) }
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text("Folders").fontWeight(.medium)
+                Text((project.repos ?? []).isEmpty ? "Folders" : "Folders and repositories").fontWeight(.medium)
                 Spacer()
                 Button("Add folder…") { addFolder(project) }.disabled(model.busy != nil)
             }
@@ -1319,8 +1319,34 @@ struct Dashboard: View {
                 }
                 .padding(.vertical, 2)
             }
+            ForEach(project.repos ?? [], id: \.self) { repo in
+                HStack(spacing: 8) {
+                    Image(systemName: "arrow.triangle.branch").foregroundStyle(.secondary).accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(repo).lineLimit(1).textSelection(.enabled)
+                        Text("Any folder or clone of this repository").font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button { removeRepo(project, repo) } label: { Image(systemName: "minus.circle") }
+                        .buttonStyle(.borderless)
+                        .help("Stop sending this repository's work to \(project.name)")
+                        .accessibilityLabel("Remove repository \(repo)")
+                        .disabled(model.busy != nil)
+                }
+                .padding(.vertical, 2)
+            }
         }
         .padding(.top, 6)
+    }
+
+    private func removeRepo(_ project: Project, _ repo: String) {
+        Task {
+            await model.perform("Removing repository…") {
+                _ = try await Ledger.run(["project", "unmap-repo", "--", project.name, repo])
+                try await model.update()
+                model.notice = "Repository removed"
+            }
+        }
     }
 
     private func addFolder(_ project: Project) {
@@ -1515,7 +1541,7 @@ struct Dashboard: View {
                               ("--project", activity.project), ("--task", activity.task)] {
             if let value { args.append("\(flag)=\(value)") }
         }
-        if remember { args += ["--save-folder"] }
+        if remember { args += [activity.folderRepo != nil ? "--save-repo" : "--save-folder"] }
         return args
     }
 

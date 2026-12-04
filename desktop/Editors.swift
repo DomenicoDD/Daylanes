@@ -235,7 +235,11 @@ struct AssignmentEditor: View {
                               placeholder: "Choose a project",
                               dot: { $0.isEmpty ? nil : ProjectColor.color(for: $0) })
                 }
-                if activity.folder != nil {
+                if let repo = activity.folderRepo {
+                    SheetOption(title: "Always use this project for \(repo)",
+                                detail: "Applies to all work in this repository, in any folder or clone, earlier and from now on.",
+                                isOn: $remember)
+                } else if activity.folder != nil {
                     SheetOption(title: "Always use this project for this folder",
                                 detail: "Applies to the other unassigned activity in this folder and to future imports.",
                                 isOn: $remember)
@@ -244,7 +248,12 @@ struct AssignmentEditor: View {
         } leading: {
             Button("+ New project", action: new).buttonStyle(SheetButtonStyle(kind: .link))
         }
-        .onAppear { target = activity.project ?? "" }
+        .onAppear {
+            target = activity.project ?? ""
+            // A repository names one piece of work, so its other clones should follow by default.
+            // A plain folder, such as a shared workspace, can hold unrelated work, so it stays opt-in.
+            remember = activity.folderRepo != nil
+        }
     }
 }
 
@@ -748,7 +757,7 @@ struct QuickProjectEditor: View {
                 _ = try await Ledger.run(args)
                 created(Project(name: projectName, client: clientName, kind: classification, folders: [],
                                 githubRepo: nil, githubRefreshedAt: nil, githubRoutedPrs: nil, githubPullRequests: nil,
-                                folderSources: []))
+                                folderSources: [], repos: []))
                 dismiss()
             } catch {
                 self.error = error.localizedDescription

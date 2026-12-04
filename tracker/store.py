@@ -27,6 +27,9 @@ CREATE TABLE IF NOT EXISTS projects (
 CREATE TABLE IF NOT EXISTS folders (
     path TEXT PRIMARY KEY, project TEXT NOT NULL REFERENCES projects(name)
 );
+CREATE TABLE IF NOT EXISTS repo_projects (
+    repo TEXT PRIMARY KEY, project TEXT NOT NULL REFERENCES projects(name)
+);
 CREATE TABLE IF NOT EXISTS rates (
     scope TEXT NOT NULL, name TEXT NOT NULL, meter TEXT NOT NULL, cents INTEGER NOT NULL,
     PRIMARY KEY (scope, name, meter)
@@ -437,6 +440,35 @@ def unmap_folder(conn, project, folder):
         raise ValueError("This folder is not mapped to the project")
 
 
+def map_repo(conn, project, repo):
+    """Send agent work in every folder whose Git remote names this repository to the project."""
+    get_project(conn, project)
+    conn.execute("INSERT OR REPLACE INTO repo_projects VALUES (?, ?)", (github.repo_name(repo), project))
+
+
+def unmap_repo(conn, project, repo):
+    change = conn.execute("DELETE FROM repo_projects WHERE repo = ? AND project = ?", (github.repo_name(repo), project))
+    if not change.rowcount:
+        raise ValueError("This repository is not mapped to the project")
+
+
+def repo_projects(conn):
+    return {row["repo"]: row["project"] for row in conn.execute("SELECT repo, project FROM repo_projects ORDER BY repo")}
+
+
+def folder_project(folders, folder):
+    """The project of the most specific mapped folder that holds this folder."""
+    for mapping in folders:
+        root = mapping["path"]
+        if folder == root or folder.startswith(root.rstrip(os.sep) + os.sep):
+            return mapping["project"]
+    return None
+
+
+def repo_project(rules, repos):
+    return next((rules[repo.lower()] for repo in repos if repo.lower() in rules), None)
+
+
 ICON_TYPES = {b"\x89PNG\r\n\x1a\n": ".png", b"\xff\xd8\xff": ".jpg"}
 ICON_LIMIT = 1024 * 1024
 
@@ -588,6 +620,7 @@ def entries_for(conn, start, end):
     routes = github.routes(conn)
     by_branch = github.links_by_branch(conn) if routes else {}
     worktrees = {}
+    repo_rules = repo_projects(conn)
     approved = conn.execute(
         "SELECT focus_blocks.*, focus_matches.tag, focus_github.repo, focus_github.number "
         "FROM focus_blocks LEFT JOIN focus_matches ON focus_matches.block_id = focus_blocks.id "
@@ -619,24 +652,20 @@ def entries_for(conn, start, end):
     for entry in sorted((*records, *automatic, *toggl), key=lambda row: (row["at"], row["id"])):
         name = entry["project"]
         folder = entry["folder"]
-        folder_project = None
-        if folder:
-            for mapping in folders:
-                root = mapping["path"]
-                if folder == root or folder.startswith(root.rstrip(os.sep) + os.sep):
-                    folder_project = mapping["project"]
-                    break
+        mapped = folder_project(folders, folder) if folder else None
+        if (routes or repo_rules) and entry["provider"] and folder and folder not in worktrees:
+            worktrees[folder] = github.worktree_repos(folder)
+        # A repository rule sends work from every clone and worktree of that repository, wherever it lives.
+        by_repo = repo_project(repo_rules, worktrees[folder]) if repo_rules and entry["provider"] and folder else None
         if routes and entry["provider"]:
-            if folder and folder not in worktrees:
-                worktrees[folder] = github.worktree_repos(folder)
             repo, pr = github.agent_context(routes, by_branch, worktrees.get(folder, ()),
-                                           name or folder_project, entry["branch"])
+                                           name or mapped or by_repo, entry["branch"])
             if repo:
                 route = routes[repo]
                 number = pr["number"] if pr else None
-                name = name or route["pull_requests"].get(number) or folder_project or route["project"]
+                name = name or route["pull_requests"].get(number) or mapped or by_repo or route["project"]
                 entry.update(github_repo=repo, github_pr=number, pull_request=pr)
-        name = name or folder_project
+        name = name or mapped or by_repo
         entry["project"] = name
         project = projects.get(name, {})
         entry["client"] = project.get("client")

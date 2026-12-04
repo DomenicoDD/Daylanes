@@ -68,7 +68,9 @@ def snapshot(conn, start=None, end=None, period="week"):
     for row in conn.execute("SELECT project, number, title, state, url FROM github_prs ORDER BY project, number DESC"):
         pull_requests[row["project"]].append({field: row[field] for field in ("number", "title", "state", "url")})
     project_list = store.project_list(conn)
+    repo_rules = store.repo_projects(conn)
     for project in project_list:
+        project["repos"] = [repo for repo, name in repo_rules.items() if name == project["name"]]
         # Each mapped folder with the GitHub repository its Git remote points to (read from local config only).
         project["folder_sources"] = [{"path": path, "repo": next(iter(github.worktree_repos(path)), None)}
                                      for path in project["folders"]]
@@ -100,7 +102,8 @@ def snapshot(conn, start=None, end=None, period="week"):
     }
 
 
-def assign_group(conn, target, provider, folder, branch, project, task, start, end, save_folder=False):
+def assign_group(conn, target, provider, folder, branch, project, task, start, end, save_folder=False,
+                 save_repo=False):
     store.get_project(conn, target)
     conn.execute("BEGIN IMMEDIATE")
     _, entries = reports.scope(conn, start, end, "week")
@@ -109,9 +112,30 @@ def assign_group(conn, target, provider, folder, branch, project, task, start, e
     if not ids:
         raise ValueError("This activity changed since it was loaded. Reload and try again.")
     conn.executemany("UPDATE entries SET project = ? WHERE id = ?", ids)
+    repo = next(iter(github.worktree_repos(folder)), None) if save_repo and folder and os.path.isdir(folder) else None
+    if repo:
+        store.map_repo(conn, target, repo)
+        return {"assigned": len(ids) + assign_repo_history(conn, target, repo), "repo": repo}
     if save_folder and folder:
         store.map_folder(conn, target, folder)
     return {"assigned": len(ids)}
+
+
+def assign_repo_history(conn, target, repo):
+    """Gives earlier unassigned agent work in any folder of the repository to the project, so it stays there
+    after a clone is deleted. Folders mapped to a project keep their mapping."""
+    folders = conn.execute("SELECT * FROM folders ORDER BY length(path) DESC, path").fetchall()
+    rows = conn.execute("SELECT DISTINCT folder FROM entries WHERE project IS NULL AND provider IS NOT NULL "
+                        "AND folder IS NOT NULL AND folder <> '' ORDER BY folder").fetchall()
+    changed = 0
+    for row in rows:
+        folder = row["folder"]
+        if store.folder_project(folders, folder) or not os.path.isdir(folder):
+            continue
+        if repo in (name.lower() for name in github.worktree_repos(folder)):
+            changed += conn.execute("UPDATE entries SET project = ? WHERE project IS NULL AND provider IS NOT NULL "
+                                    "AND folder = ?", (target, folder)).rowcount
+    return changed
 
 
 def spreadsheet_text(value):

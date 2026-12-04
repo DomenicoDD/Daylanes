@@ -89,7 +89,10 @@ enum Desktop {
             pullRequests[project, default: []].append(.object(["number", "title", "state", "url"].map { ($0, row[$0].json) }))
         }
         var projectList: [JSON] = []
+        let repoRules = try Store.repoProjects(db)
         for var project in try Store.projectList(db).arrayValue ?? [] {
+            let name = project["name"].stringValue
+            project.set("repos", .strings(repoRules.filter { $0.value == name }.keys.sorted()))
             let folders = project["folders"].arrayValue?.compactMap(\.stringValue) ?? []
             project.set("folder_sources", .array(folders.map { path in
                 .object([("path", .string(path)), ("repo", .optional(repos(path).first))])
@@ -173,15 +176,48 @@ enum Desktop {
     }
 
     static func assignGroup(_ db: Database, target: String, provider: String, folder: String?, branch: String?,
-                            project: String?, task: String?, start: String, end: String, saveFolder: Bool) throws -> JSON {
+                            project: String?, task: String?, start: String, end: String, saveFolder: Bool,
+                            saveRepo: Bool = false) throws -> JSON {
         _ = try Store.project(db, target)
         let (_, entries) = try EntryStore.scope(db, start: start, end: end, period: "week")
         let key = GroupKey(provider: provider, folder: folder, branch: branch, project: project, task: task)
         let ids = entries.filter { GroupKey($0).matches(key) }.map(\.id)
         if ids.isEmpty { throw EngineError.conflict("This activity changed since it was loaded. Reload and try again.") }
         for id in ids { try db.execute("UPDATE entries SET project = ? WHERE id = ?", [target, id]) }
+        if saveRepo, let folder = folder.nonEmpty, isFolder(folder), let repo = GitHub.worktreeRepos(folder).first {
+            try Store.mapRepo(db, project: target, repo: repo)
+            let earlier = try assignRepoHistory(db, project: target, repo: try GitHub.repoName(repo))
+            return .object([("assigned", .int(Int64(ids.count + earlier))), ("repo", .string(try GitHub.repoName(repo)))])
+        }
         if saveFolder, let folder = folder.nonEmpty { try Store.mapFolder(db, project: target, folder: folder) }
         return .object([("assigned", .int(Int64(ids.count)))])
+    }
+
+    private static func isFolder(_ path: String) -> Bool {
+        var directory: ObjCBool = false
+        return FileManager.default.fileExists(atPath: path, isDirectory: &directory) && directory.boolValue
+    }
+
+    /// Gives earlier unassigned agent work in any folder of the repository to the project, so it stays there
+    /// after a clone is deleted. Folders mapped to a project keep their mapping.
+    static func assignRepoHistory(_ db: Database, project: String, repo: String) throws -> Int {
+        let mapped: [(path: String, prefix: String)] = try db.query("SELECT path FROM folders ORDER BY length(path) DESC, path")
+            .compactMap { row in
+                guard let path = row["path"].string else { return nil }
+                var trimmed = Substring(path)
+                while trimmed.hasSuffix("/") { trimmed = trimmed.dropLast() }
+                return (path, trimmed + "/")
+            }
+        var changed = 0
+        for row in try db.query("SELECT DISTINCT folder FROM entries WHERE project IS NULL AND provider IS NOT NULL "
+                                + "AND folder IS NOT NULL AND folder <> '' ORDER BY folder") {
+            guard let folder = row["folder"].string, isFolder(folder),
+                  !mapped.contains(where: { folder.utf8.elementsEqual($0.path.utf8) || folder.utf8.starts(with: $0.prefix.utf8) }),
+                  GitHub.worktreeRepos(folder).contains(where: { $0.lowercased() == repo }) else { continue }
+            changed += try db.execute("UPDATE entries SET project = ? WHERE project IS NULL AND provider IS NOT NULL "
+                                      + "AND folder = ?", [project, folder])
+        }
+        return changed
     }
 
     // MARK: CSV export

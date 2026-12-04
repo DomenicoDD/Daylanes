@@ -38,6 +38,7 @@ struct CoreChecks {
         try chromeProfileClients()
         try slackWorkspaceClients()
         try agentAppTime()
+        try repositoryAssignment()
         try trackingRuleSaves()
         try timelineTime()
         try ledger()
@@ -398,6 +399,65 @@ struct CoreChecks {
               "agent app blocks take a clear majority project of their agent's nearby work, and nothing else")
         try check(try Focus.assignAgentApps(db, since: start, until: start + 300 * minute, worktreeRepos: { _ in [] }) == 0,
               "assigning agent app time twice changes nothing")
+    }
+
+    /// Assigning one clone of a repository sends every clone's work to the project, without claiming the shared
+    /// folder the clones live in or a folder mapped to another project (the Python reference has the same test).
+    static func repositoryAssignment() throws {
+        let root = Values.resolvedPath(NSTemporaryDirectory() + "repo-assign-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        func git(_ args: String...) throws {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+            process.arguments = args
+            try process.run()
+            process.waitUntilExit()
+        }
+        func clone(_ path: String, _ remote: String) throws {
+            try FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true)
+            try git("init", "-q", path)
+            try git("-C", path, "remote", "add", "origin", remote)
+        }
+        let workspace = root + "/workspace"
+        let clones = [workspace + "/release-1/App", workspace + "/pr-2/App", root + "/elsewhere/app"]
+        for path in clones { try clone(path, "git@github.com:Acme/App.git") }
+        try FileManager.default.createDirectory(atPath: workspace + "/notes", withIntermediateDirectories: true)
+        let db = try Database(path: ":memory:")
+        try db.script(Schema.tables)
+        try Store.createProject(db, name: "App", client: nil, kind: "personal", folder: nil)
+        try Store.createProject(db, name: "Mapped", client: nil, kind: "personal", folder: clones[2])
+        let at = 1_763_283_600_000
+        for (index, folder) in (clones + [workspace, workspace + "/notes"]).enumerated() {
+            try db.execute("INSERT INTO entries (id, kind, at, provider, model, input, folder, branch) "
+                           + "VALUES (?, 'usage', ?, 'claude', 'm', 1, ?, 'HEAD')", ["e\(index)", at, folder])
+        }
+        let result = try Desktop.assignGroup(db, target: "App", provider: "claude", folder: clones[0], branch: "HEAD",
+                                             project: nil, task: nil, start: "2026-11-16", end: "2026-11-17",
+                                             saveFolder: false, saveRepo: true)
+        check(result["assigned"].intValue == 2 && result["repo"] == .string("acme/app"),
+              "a repository assignment also takes the other clone's earlier work")
+        func projects() throws -> [String: String?] {
+            let snapshot = try Desktop.snapshot(db, start: "2026-11-16", end: "2026-11-17", period: "week")
+            var found: [String: String?] = [:]
+            for row in snapshot["activity"].arrayValue ?? [] { found[row["folder"].stringValue ?? ""] = row["project"].stringValue }
+            return found
+        }
+        var found = try projects()
+        check(found[clones[0]] == "App" && found[clones[1]] == "App", "every clone of the repository goes to the project")
+        check(found[clones[2]] == "Mapped", "a folder mapped to another project keeps its mapping")
+        check(found[workspace] == .some(nil) && found[workspace + "/notes"] == .some(nil),
+              "the shared folder around the clones is not claimed")
+        check(try db.first("SELECT count(*) AS n FROM folders WHERE project = 'App'")?["n"].int == 0,
+              "a repository assignment does not map the clone's folder")
+        let later = workspace + "/release-3/App"
+        try clone(later, "https://github.com/acme/app")
+        try db.execute("INSERT INTO entries (id, kind, at, provider, model, input, folder, branch) "
+                       + "VALUES ('new', 'usage', ?, 'claude', 'm', 1, ?, 'HEAD')", [at + 60_000, later])
+        found = try projects()
+        check(found[later] == "App", "a new clone of the repository follows the rule")
+        try Store.unmapRepo(db, project: "App", repo: "acme/app")
+        found = try projects()
+        check(found[later] == .some(nil), "removing the rule leaves new work unassigned")
     }
 
     static func slackWorkspaceClients() throws {
