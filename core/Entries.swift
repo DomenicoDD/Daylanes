@@ -441,6 +441,7 @@ enum EntryStore {
         entries = entries.stableSorted { a, b in a.at != b.at ? a.at < b.at : pyLess(a.id, b.id) }
 
         let routes = try GitHub.routes(db)
+        let repoRules = try Store.repoProjects(db)
         let byBranch = routes.isEmpty ? [:] : try GitHub.linksByBranch(db)
         var worktrees: [String: [String]] = [:]
         var folderProjects: [Data: String?] = [:]
@@ -455,16 +456,21 @@ enum EntryStore {
             var entry = entries[index]
             var name = entry.project
             let folderProject = entry.folder.nonEmpty.flatMap(projectForFolder)
+            if !routes.isEmpty || !repoRules.isEmpty, entry.provider.nonEmpty != nil,
+               let folder = entry.folder.nonEmpty, worktrees[folder] == nil {
+                worktrees[folder] = worktreeRepos(folder)
+            }
+            // A repository rule sends work from every clone and worktree of that repository, wherever it lives.
+            let repoProject = repoRules.isEmpty || entry.provider.nonEmpty == nil ? nil
+                : entry.folder.nonEmpty.flatMap { worktrees[$0] }.flatMap { Store.repoProject(repoRules, $0) }
             if !routes.isEmpty, entry.provider.nonEmpty != nil {
-                if let folder = entry.folder.nonEmpty, worktrees[folder] == nil {
-                    worktrees[folder] = worktreeRepos(folder)
-                }
                 let local = entry.folder.nonEmpty.flatMap { worktrees[$0] } ?? []
                 let context = GitHub.agentContext(routes: routes, byBranch: byBranch, localRepos: local,
-                                                  project: name.nonEmpty ?? folderProject.nonEmpty, branch: entry.branch)
+                                                  project: name.nonEmpty ?? folderProject.nonEmpty ?? repoProject, branch: entry.branch)
                 if let repo = context.repo, let route = routes.first(where: { $0.0 == repo })?.1 {
                     let number = context.pullRequest?["number"].intValue
-                    name = name.nonEmpty ?? route.project(forPullRequest: number).nonEmpty ?? folderProject.nonEmpty ?? route.project
+                    name = name.nonEmpty ?? route.project(forPullRequest: number).nonEmpty ?? folderProject.nonEmpty
+                        ?? repoProject ?? route.project
                     entry.hasGitHub = true
                     entry.githubRepo = repo
                     entry.githubPR = number
@@ -472,7 +478,7 @@ enum EntryStore {
                     entry.pullRequest = context.pullRequest ?? .null
                 }
             }
-            name = name.nonEmpty ?? folderProject
+            name = name.nonEmpty ?? folderProject.nonEmpty ?? repoProject
             entry.project = name
             let project = name.flatMap { projects[$0] }
             entry.client = project?.client

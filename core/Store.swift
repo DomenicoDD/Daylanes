@@ -92,6 +92,30 @@ enum Store {
         if changed == 0 { throw EngineError.notFound("This folder is not mapped to the project") }
     }
 
+    /// Sends agent work in every folder whose Git remote names this repository to the project.
+    static func mapRepo(_ db: Database, project: String, repo: String) throws {
+        try self.project(db, project)
+        try db.execute("INSERT OR REPLACE INTO repo_projects VALUES (?, ?)", [try GitHub.repoName(repo), project])
+    }
+
+    static func unmapRepo(_ db: Database, project: String, repo: String) throws {
+        let changed = try db.execute("DELETE FROM repo_projects WHERE repo = ? AND project = ?", [try GitHub.repoName(repo), project])
+        if changed == 0 { throw EngineError.notFound("This repository is not mapped to the project") }
+    }
+
+    /// Repository rules as repository → project.
+    static func repoProjects(_ db: Database) throws -> [String: String] {
+        var rules: [String: String] = [:]
+        for row in try db.query("SELECT repo, project FROM repo_projects ORDER BY repo") {
+            if let repo = row["repo"].string, let project = row["project"].string { rules[repo] = project }
+        }
+        return rules
+    }
+
+    static func repoProject(_ rules: [String: String], _ repos: [String]) -> String? {
+        repos.lazy.compactMap { rules[$0.lowercased()] }.first
+    }
+
     /// Every project with its folders and GitHub link, like `store.project_list`.
     static func projectList(_ db: Database) throws -> JSON {
         var order: [String] = []

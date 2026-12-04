@@ -75,7 +75,7 @@ enum ReportOperations {
                                            folder: try p.string("folder"), branch: try p.string("branch"),
                                            project: try p.string("project"), task: try p.string("task"),
                                            start: try p.required("start"), end: try p.required("end"),
-                                           saveFolder: try p.bool("save_folder"))
+                                           saveFolder: try p.bool("save_folder"), saveRepo: try p.bool("save_repo"))
         },
         EngineOperation(name: "list_entries", summary: "Captured entries with their ids, for corrections.", effect: .read) { params, db, _ in
             let p = Params(params)

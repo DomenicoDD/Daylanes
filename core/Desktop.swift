@@ -89,7 +89,10 @@ enum Desktop {
             pullRequests[project, default: []].append(.object(["number", "title", "state", "url"].map { ($0, row[$0].json) }))
         }
         var projectList: [JSON] = []
+        let repoRules = try Store.repoProjects(db)
         for var project in try Store.projectList(db).arrayValue ?? [] {
+            let name = project["name"].stringValue
+            project.set("repos", .strings(repoRules.filter { $0.value == name }.keys.sorted()))
             let folders = project["folders"].arrayValue?.compactMap(\.stringValue) ?? []
             project.set("folder_sources", .array(folders.map { path in
                 .object([("path", .string(path)), ("repo", .optional(repos(path).first))])
@@ -173,15 +176,47 @@ enum Desktop {
     }
 
     static func assignGroup(_ db: Database, target: String, provider: String, folder: String?, branch: String?,
-                            project: String?, task: String?, start: String, end: String, saveFolder: Bool) throws -> JSON {
+                            project: String?, task: String?, start: String, end: String, saveFolder: Bool,
+                            saveRepo: Bool = false) throws -> JSON {
         _ = try Store.project(db, target)
         let (_, entries) = try EntryStore.scope(db, start: start, end: end, period: "week")
         let key = GroupKey(provider: provider, folder: folder, branch: branch, project: project, task: task)
         let ids = entries.filter { GroupKey($0).matches(key) }.map(\.id)
         if ids.isEmpty { throw EngineError.conflict("This activity changed since it was loaded. Reload and try again.") }
         for id in ids { try db.execute("UPDATE entries SET project = ? WHERE id = ?", [target, id]) }
+        if saveRepo, let folder = folder.nonEmpty, isFolder(folder), let found = GitHub.worktreeRepos(folder).first {
+            let repo = try GitHub.repoName(found)
+            // Read the earlier work before the rule exists, so only work nothing else claims is taken.
+            let earlier = try unclaimedRepoEntries(db, repo: repo)
+            try Store.mapRepo(db, project: target, repo: repo)
+            for id in earlier { try db.execute("UPDATE entries SET project = ? WHERE id = ? AND project IS NULL", [target, id]) }
+            return .object([("assigned", .int(Int64(ids.count + earlier.count))), ("repo", .string(repo))])
+        }
         if saveFolder, let folder = folder.nonEmpty { try Store.mapFolder(db, project: target, folder: folder) }
         return .object([("assigned", .int(Int64(ids.count)))])
+    }
+
+    private static func isFolder(_ path: String) -> Bool {
+        var directory: ObjCBool = false
+        return FileManager.default.fileExists(atPath: path, isDirectory: &directory) && directory.boolValue
+    }
+
+    /// Earlier agent work in any existing folder of the repository that resolves to no project: not stored on one,
+    /// and not claimed by a folder mapping, a pull request route or another rule. Storing it on the project keeps
+    /// it there after a clone is deleted.
+    static func unclaimedRepoEntries(_ db: Database, repo: String) throws -> [String] {
+        var repos: [String: Bool] = [:]
+        func inRepo(_ folder: String) -> Bool {
+            if let known = repos[folder] { return known }
+            let found = isFolder(folder) && GitHub.worktreeRepos(folder).contains { $0.lowercased() == repo }
+            repos[folder] = found
+            return found
+        }
+        return try EntryStore.entries(db, since: 0, until: Int(Int64.max / 2)).compactMap { entry in
+            guard entry.source == .record, entry.project.nonEmpty == nil, entry.provider.nonEmpty != nil,
+                  let folder = entry.folder.nonEmpty, inRepo(folder) else { return nil }
+            return entry.id
+        }
     }
 
     // MARK: CSV export
