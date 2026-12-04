@@ -21,6 +21,9 @@ CREATE TABLE IF NOT EXISTS projects (
 CREATE TABLE IF NOT EXISTS folders (
     path TEXT PRIMARY KEY, project TEXT NOT NULL REFERENCES projects(name)
 );
+CREATE TABLE IF NOT EXISTS repo_projects (
+    repo TEXT PRIMARY KEY, project TEXT NOT NULL REFERENCES projects(name)
+);
 CREATE TABLE IF NOT EXISTS rates (
     scope TEXT NOT NULL, name TEXT NOT NULL, meter TEXT NOT NULL, cents INTEGER NOT NULL,
     PRIMARY KEY (scope, name, meter)

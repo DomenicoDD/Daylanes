@@ -38,6 +38,12 @@ def parser():
     unmapping = project_commands.add_parser("unmap", help="Stop sending a folder's work to a project")
     unmapping.add_argument("name")
     unmapping.add_argument("folder")
+    repo_mapping = project_commands.add_parser("map-repo", help="Send all work in a GitHub repository to a project")
+    repo_mapping.add_argument("name")
+    repo_mapping.add_argument("repo")
+    repo_unmapping = project_commands.add_parser("unmap-repo", help="Stop sending a repository's work to a project")
+    repo_unmapping.add_argument("name")
+    repo_unmapping.add_argument("repo")
     project_commands.add_parser("list")
 
     clients = commands.add_parser("client", help="Manage local clients")
@@ -189,6 +195,8 @@ def parser():
     group.add_argument("--start", required=True)
     group.add_argument("--end", required=True)
     group.add_argument("--save-folder", action="store_true")
+    group.add_argument("--save-repo", action="store_true",
+                       help="Send all work in this folder's GitHub repository to the project, in any folder")
 
     git = commands.add_parser("github", help="Configure and fetch GitHub pull request metadata")
     git_commands = git.add_subparsers(dest="action", required=True)
@@ -326,6 +334,10 @@ def run(conn, args):
             store.map_folder(conn, args.name, args.folder)
         elif args.action == "unmap":
             store.unmap_folder(conn, args.name, args.folder)
+        elif args.action == "map-repo":
+            store.map_repo(conn, args.name, args.repo)
+        elif args.action == "unmap-repo":
+            store.unmap_repo(conn, args.name, args.repo)
         else:
             print_json(store.project_list(conn))
     elif command in ("time", "expense"):
@@ -385,7 +397,7 @@ def run(conn, args):
     elif command == "assign-group":
         print_json(desktop.assign_group(
             conn, args.target, args.provider, args.folder, args.branch, args.project, args.task,
-            args.start, args.end, args.save_folder,
+            args.start, args.end, args.save_folder, args.save_repo,
         ))
     elif command == "github":
         if args.action == "status":

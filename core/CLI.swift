@@ -70,6 +70,10 @@ enum CLI {
         ], required: ["--kind"], operation: "save_project", output: .none),
         Command(words: ["project", "map"], positionals: ["project", "folder"], operation: "map_folder", output: .none),
         Command(words: ["project", "unmap"], positionals: ["project", "folder"], operation: "unmap_folder", output: .none),
+        Command(words: ["project", "merge"], positionals: ["project"], options: ["--into": .value("into")],
+                required: ["--into"], operation: "merge_project"),
+        Command(words: ["project", "map-repo"], positionals: ["project", "repo"], operation: "map_repo", output: .none),
+        Command(words: ["project", "unmap-repo"], positionals: ["project", "repo"], operation: "unmap_repo", output: .none),
         Command(words: ["project", "list"], operation: "list_projects"),
         Command(words: ["client", "list"], operation: "list_clients"),
         Command(words: ["client", "save"], positionals: ["name"], options: ["--previous": .value("previous")],
@@ -195,7 +199,7 @@ enum CLI {
         Command(words: ["assign-group"], positionals: ["target"], options: [
             "--provider": .value("provider"), "--folder": .value("folder"), "--branch": .value("branch"),
             "--project": .value("project"), "--task": .value("task"), "--start": .value("start"), "--end": .value("end"),
-            "--save-folder": .flag("save_folder"),
+            "--save-folder": .flag("save_folder"), "--save-repo": .flag("save_repo"),
         ], required: ["--provider", "--start", "--end"], operation: "assign_group",
            checks: ["provider": ("harness_id", { (try? Store.harnessID($0)) != nil })]),
         Command(words: ["entries"], options: [

@@ -166,6 +166,8 @@ struct Dashboard: View {
     @State private var forwardStack: [Page] = []
     @State private var movingInHistory = false
     @State private var timelineJump: Date?
+    /// A project merge waiting for confirmation: (project to merge, project to keep).
+    @State private var pendingMerge: (source: String, target: String)?
     @State private var columns = NavigationSplitViewVisibility.all
     @AppStorage("showInspector") private var showsTodayPanel = true
 
@@ -256,6 +258,20 @@ struct Dashboard: View {
             Button("OK") { model.error = nil }
         } message: {
             Text(model.error ?? "")
+        }
+        .alert(pendingMerge.map { "Merge \($0.source) into \($0.target)?" } ?? "",
+               isPresented: Binding(get: { pendingMerge != nil }, set: { if !$0 { pendingMerge = nil } })) {
+            Button("Cancel", role: .cancel) { pendingMerge = nil }
+            Button("Merge", role: .destructive) {
+                if let merge = pendingMerge { mergeProject(merge.source, into: merge.target) }
+                pendingMerge = nil
+            }
+        } message: {
+            Text(pendingMerge.map {
+                "All time, agent work, folders, repositories, rules and diary entries of \($0.source) move to \($0.target), "
+                + "and \($0.source) is removed. Where both have billing rates, a colour or a GitHub link, \($0.target)'s are kept. "
+                + "Daylanes saves a backup of your data first."
+            } ?? "")
         }
         .sheet(item: $sheet) { item in editor(item) }
         .onReceive(AppRoute.shared.$request) { request in
@@ -1181,6 +1197,25 @@ struct Dashboard: View {
             }
             projectSources(project)
             ProjectRules(project: project) { sheet = .rule($0, project.name) }
+            let others = snapshot.projects.filter { $0.name != project.name }
+            if !others.isEmpty {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Merge project").fontWeight(.medium)
+                        Text("Move everything in \(project.name) into another project, then remove \(project.name).")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Menu("Merge into…") {
+                        ForEach(others) { other in
+                            Button(other.name) { pendingMerge = (project.name, other.name) }
+                        }
+                    }
+                    .fixedSize()
+                    .disabled(model.busy != nil)
+                }
+                .padding(.top, 6)
+            }
         }
         .padding(.bottom, 4)
         if project.kind == "billable", let bill = snapshot.billing {
@@ -1283,7 +1318,7 @@ struct Dashboard: View {
         let sources = project.folderSources ?? project.folders.map { FolderSource(path: $0, repo: nil) }
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text("Folders").fontWeight(.medium)
+                Text((project.repos ?? []).isEmpty ? "Folders" : "Folders and repositories").fontWeight(.medium)
                 Spacer()
                 Button("Add folder…") { addFolder(project) }.disabled(model.busy != nil)
             }
@@ -1319,8 +1354,45 @@ struct Dashboard: View {
                 }
                 .padding(.vertical, 2)
             }
+            ForEach(project.repos ?? [], id: \.self) { repo in
+                HStack(spacing: 8) {
+                    Image(systemName: "arrow.triangle.branch").foregroundStyle(.secondary).accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(repo).lineLimit(1).textSelection(.enabled)
+                        Text("Any folder or clone of this repository").font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button { removeRepo(project, repo) } label: { Image(systemName: "minus.circle") }
+                        .buttonStyle(.borderless)
+                        .help("Stop sending this repository's work to \(project.name)")
+                        .accessibilityLabel("Remove repository \(repo)")
+                        .disabled(model.busy != nil)
+                }
+                .padding(.vertical, 2)
+            }
         }
         .padding(.top, 6)
+    }
+
+    private func mergeProject(_ source: String, into target: String) {
+        Task {
+            await model.perform("Merging projects…") {
+                _ = try await Ledger.run(["project", "merge", "--into=\(target)", "--", source])
+                try await model.update()
+                page = .project(target)
+                model.notice = "\(source) merged into \(target)"
+            }
+        }
+    }
+
+    private func removeRepo(_ project: Project, _ repo: String) {
+        Task {
+            await model.perform("Removing repository…") {
+                _ = try await Ledger.run(["project", "unmap-repo", "--", project.name, repo])
+                try await model.update()
+                model.notice = "Repository removed"
+            }
+        }
     }
 
     private func addFolder(_ project: Project) {
@@ -1515,7 +1587,7 @@ struct Dashboard: View {
                               ("--project", activity.project), ("--task", activity.task)] {
             if let value { args.append("\(flag)=\(value)") }
         }
-        if remember { args += ["--save-folder"] }
+        if remember { args += [activity.folderRepo != nil ? "--save-repo" : "--save-folder"] }
         return args
     }
 

@@ -68,7 +68,9 @@ def snapshot(conn, start=None, end=None, period="week"):
     for row in conn.execute("SELECT project, number, title, state, url FROM github_prs ORDER BY project, number DESC"):
         pull_requests[row["project"]].append({field: row[field] for field in ("number", "title", "state", "url")})
     project_list = store.project_list(conn)
+    repo_rules = store.repo_projects(conn)
     for project in project_list:
+        project["repos"] = [repo for repo, name in repo_rules.items() if name == project["name"]]
         # Each mapped folder with the GitHub repository its Git remote points to (read from local config only).
         project["folder_sources"] = [{"path": path, "repo": next(iter(github.worktree_repos(path)), None)}
                                      for path in project["folders"]]
@@ -100,7 +102,8 @@ def snapshot(conn, start=None, end=None, period="week"):
     }
 
 
-def assign_group(conn, target, provider, folder, branch, project, task, start, end, save_folder=False):
+def assign_group(conn, target, provider, folder, branch, project, task, start, end, save_folder=False,
+                 save_repo=False):
     store.get_project(conn, target)
     conn.execute("BEGIN IMMEDIATE")
     _, entries = reports.scope(conn, start, end, "week")
@@ -109,9 +112,33 @@ def assign_group(conn, target, provider, folder, branch, project, task, start, e
     if not ids:
         raise ValueError("This activity changed since it was loaded. Reload and try again.")
     conn.executemany("UPDATE entries SET project = ? WHERE id = ?", ids)
+    repo = next(iter(github.worktree_repos(folder)), None) if save_repo and folder and os.path.isdir(folder) else None
+    if repo:
+        repo = github.repo_name(repo)
+        # Read the earlier work before the rule exists, so only work nothing else claims is taken.
+        earlier = unclaimed_repo_entries(conn, repo)
+        store.map_repo(conn, target, repo)
+        conn.executemany("UPDATE entries SET project = ? WHERE id = ? AND project IS NULL", [(target, e) for e in earlier])
+        return {"assigned": len(ids) + len(earlier), "repo": repo}
     if save_folder and folder:
         store.map_folder(conn, target, folder)
     return {"assigned": len(ids)}
+
+
+def unclaimed_repo_entries(conn, repo):
+    """Earlier agent work in any existing folder of the repository that resolves to no project: not stored on one,
+    and not claimed by a folder mapping, a pull request route or another rule. Storing it on the project keeps it
+    there after a clone is deleted."""
+    repos = {}
+
+    def in_repo(folder):
+        if folder not in repos:
+            repos[folder] = os.path.isdir(folder) and repo in (name.lower() for name in github.worktree_repos(folder))
+        return repos[folder]
+
+    return [entry["id"] for entry in store.entries_for(conn, 0, 2 ** 62)
+            if entry.get("time_source") is None and not entry["project"] and entry["provider"]
+            and entry["folder"] and in_repo(entry["folder"])]
 
 
 def spreadsheet_text(value):

@@ -43,6 +43,8 @@ struct Project: Decodable, Identifiable {
     let githubPullRequests: [PullRequest]?
     /// Mapped folders, each with the GitHub repository its Git remote points to.
     let folderSources: [FolderSource]?
+    /// GitHub repositories whose work goes to this project from any folder.
+    let repos: [String]?
     var id: String { name }
 
     var category: String {
