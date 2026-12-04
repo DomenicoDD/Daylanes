@@ -426,7 +426,7 @@ struct CoreChecks {
         try db.script(Schema.tables)
         try Store.createProject(db, name: "App", client: nil, kind: "personal", folder: nil)
         try Store.createProject(db, name: "Mapped", client: nil, kind: "personal", folder: clones[2])
-        let at = 1_763_283_600_000
+        let at = 1_794_819_600_000  // 2026-11-16 09:00 UTC, inside the window below
         for (index, folder) in (clones + [workspace, workspace + "/notes"]).enumerated() {
             try db.execute("INSERT INTO entries (id, kind, at, provider, model, input, folder, branch) "
                            + "VALUES (?, 'usage', ?, 'claude', 'm', 1, ?, 'HEAD')", ["e\(index)", at, folder])

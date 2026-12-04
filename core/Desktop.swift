@@ -184,10 +184,13 @@ enum Desktop {
         let ids = entries.filter { GroupKey($0).matches(key) }.map(\.id)
         if ids.isEmpty { throw EngineError.conflict("This activity changed since it was loaded. Reload and try again.") }
         for id in ids { try db.execute("UPDATE entries SET project = ? WHERE id = ?", [target, id]) }
-        if saveRepo, let folder = folder.nonEmpty, isFolder(folder), let repo = GitHub.worktreeRepos(folder).first {
+        if saveRepo, let folder = folder.nonEmpty, isFolder(folder), let found = GitHub.worktreeRepos(folder).first {
+            let repo = try GitHub.repoName(found)
+            // Read the earlier work before the rule exists, so only work nothing else claims is taken.
+            let earlier = try unclaimedRepoEntries(db, repo: repo)
             try Store.mapRepo(db, project: target, repo: repo)
-            let earlier = try assignRepoHistory(db, project: target, repo: try GitHub.repoName(repo))
-            return .object([("assigned", .int(Int64(ids.count + earlier))), ("repo", .string(try GitHub.repoName(repo)))])
+            for id in earlier { try db.execute("UPDATE entries SET project = ? WHERE id = ? AND project IS NULL", [target, id]) }
+            return .object([("assigned", .int(Int64(ids.count + earlier.count))), ("repo", .string(repo))])
         }
         if saveFolder, let folder = folder.nonEmpty { try Store.mapFolder(db, project: target, folder: folder) }
         return .object([("assigned", .int(Int64(ids.count)))])
@@ -198,26 +201,22 @@ enum Desktop {
         return FileManager.default.fileExists(atPath: path, isDirectory: &directory) && directory.boolValue
     }
 
-    /// Gives earlier unassigned agent work in any folder of the repository to the project, so it stays there
-    /// after a clone is deleted. Folders mapped to a project keep their mapping.
-    static func assignRepoHistory(_ db: Database, project: String, repo: String) throws -> Int {
-        let mapped: [(path: String, prefix: String)] = try db.query("SELECT path FROM folders ORDER BY length(path) DESC, path")
-            .compactMap { row in
-                guard let path = row["path"].string else { return nil }
-                var trimmed = Substring(path)
-                while trimmed.hasSuffix("/") { trimmed = trimmed.dropLast() }
-                return (path, trimmed + "/")
-            }
-        var changed = 0
-        for row in try db.query("SELECT DISTINCT folder FROM entries WHERE project IS NULL AND provider IS NOT NULL "
-                                + "AND folder IS NOT NULL AND folder <> '' ORDER BY folder") {
-            guard let folder = row["folder"].string, isFolder(folder),
-                  !mapped.contains(where: { folder.utf8.elementsEqual($0.path.utf8) || folder.utf8.starts(with: $0.prefix.utf8) }),
-                  GitHub.worktreeRepos(folder).contains(where: { $0.lowercased() == repo }) else { continue }
-            changed += try db.execute("UPDATE entries SET project = ? WHERE project IS NULL AND provider IS NOT NULL "
-                                      + "AND folder = ?", [project, folder])
+    /// Earlier agent work in any existing folder of the repository that resolves to no project: not stored on one,
+    /// and not claimed by a folder mapping, a pull request route or another rule. Storing it on the project keeps
+    /// it there after a clone is deleted.
+    static func unclaimedRepoEntries(_ db: Database, repo: String) throws -> [String] {
+        var repos: [String: Bool] = [:]
+        func inRepo(_ folder: String) -> Bool {
+            if let known = repos[folder] { return known }
+            let found = isFolder(folder) && GitHub.worktreeRepos(folder).contains { $0.lowercased() == repo }
+            repos[folder] = found
+            return found
         }
-        return changed
+        return try EntryStore.entries(db, since: 0, until: Int(Int64.max / 2)).compactMap { entry in
+            guard entry.source == .record, entry.project.nonEmpty == nil, entry.provider.nonEmpty != nil,
+                  let folder = entry.folder.nonEmpty, inRepo(folder) else { return nil }
+            return entry.id
+        }
     }
 
     // MARK: CSV export

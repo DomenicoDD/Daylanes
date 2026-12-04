@@ -146,6 +146,34 @@ class TrackerTests(unittest.TestCase):
             self.assertIsNone({row["folder"]: row["project"] for row in desktop.snapshot(conn, **WINDOW)["activity"]}
                               [str(later)])
 
+    def test_repository_assignment_leaves_work_another_route_claims(self):
+        clones = [self.root / "one" / "App", self.root / "two" / "App"]
+        for clone in clones:
+            clone.mkdir(parents=True)
+            subprocess.run(["git", "init", "-q", str(clone)], check=True)
+            subprocess.run(["git", "-C", str(clone), "remote", "add", "origin", "https://github.com/acme/app"], check=True)
+        with store.database(self.db) as conn:
+            store.create_project(conn, "App", None, "personal", None)
+            store.create_project(conn, "Delivery", None, "personal", None)
+            github.set_repo(conn, "Delivery", "acme/app")
+        with store.database(self.db) as conn:
+            for index, clone in enumerate(clones):
+                store.add_entry(conn, dict(id=f"e{index}", kind="usage", provider="claude", model="m", input=1,
+                                           folder=str(clone), branch="HEAD", at=store.parse_at(STAMP)))
+        with store.database(self.db) as conn:
+            snapshot = desktop.snapshot(conn, **WINDOW)
+            row = next(row for row in snapshot["activity"] if row["folder"] == str(clones[0]))
+            # Work the GitHub link already sends to Delivery is not stored on App.
+            result = desktop.assign_group(conn, "App", "claude", str(clones[0]), "HEAD", "Delivery", None,
+                                          save_repo=True, **WINDOW)
+            self.assertEqual(row["project"], "Delivery")
+            self.assertEqual(result, {"assigned": 1, "repo": "acme/app"})
+        with store.database(self.db) as conn:
+            self.assertIsNone(conn.execute("SELECT project FROM entries WHERE id = 'e1'").fetchone()[0])
+            # The newer repository rule then takes over from the plain link for the other clone.
+            projects = {row["folder"]: row["project"] for row in desktop.snapshot(conn, **WINDOW)["activity"]}
+            self.assertEqual(projects[str(clones[1])], "App")
+
     def test_group_assignment_and_export_preserve_accounting_boundaries(self):
         with store.database(self.db) as conn:
             store.set_setting(conn, "timezone", "Europe/Rome")
