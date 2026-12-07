@@ -19,7 +19,7 @@ final class Licensing: ObservableObject {
     static let offlineGraceDays = 14
     static let fullPrice = 39
     static let trialPrice = 29
-    private static let verificationPendingMessage = "Polar could not verify your licence. Your saved key was kept. Try Check Again shortly."
+    private static let verificationPendingMessage = "Polar could not verify your licence. Your saved key was kept. Daylanes will check again automatically."
     private static let inactiveKeyMessage = "Your licence key is no longer valid. If you think this is a mistake, contact support."
 
     struct State: Codable, Equatable {
