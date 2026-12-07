@@ -11,6 +11,8 @@ id = "REPLACE_WITH_KV_NAMESPACE_ID"
 
 [vars]
 POLAR_API = "https://sandbox-api.polar.sh"
+# Keep an explicit version; validate the newer contract in sandbox before changing this.
+POLAR_VERSION = "2026-10"
 PRODUCT_ID = "REPLACE_WITH_POLAR_PRODUCT_ID"
 TRIAL_DISCOUNT_ID = "REPLACE_WITH_POLAR_DISCOUNT_ID"
 SUCCESS_URL = ""

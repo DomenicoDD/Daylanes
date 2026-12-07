@@ -84,6 +84,12 @@ export async function trial(env, id, now) {
   return { trial_ends_at: trialEndsAt, trial_days: TRIAL_DAYS, in_trial: now < end };
 }
 
+const POLAR_VERSION = "2026-10";
+
+function polarHeaders(env) {
+  return { Authorization: `Bearer ${env.POLAR_TOKEN}`, "Polar-Version": env.POLAR_VERSION || POLAR_VERSION };
+}
+
 export async function createCheckout(env, { installID, discounted }) {
   const body = { products: [env.PRODUCT_ID], allow_discount_codes: true };
   // Without a success URL Polar shows its own confirmation page.
@@ -92,7 +98,7 @@ export async function createCheckout(env, { installID, discounted }) {
   if (installID) body.metadata = { install_id: installID };
   const response = await fetch(`${env.POLAR_API}/v1/checkouts/`, {
     method: "POST",
-    headers: { Authorization: `Bearer ${env.POLAR_TOKEN}`, "Content-Type": "application/json" },
+    headers: { ...polarHeaders(env), "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
   if (!response.ok) {
@@ -105,7 +111,7 @@ export async function createCheckout(env, { installID, discounted }) {
 export async function paidCheckout(env, id) {
   if (typeof id !== "string" || !UUID.test(id)) return null;
   const response = await fetch(`${env.POLAR_API}/v1/checkouts/${id}`, {
-    headers: { Authorization: `Bearer ${env.POLAR_TOKEN}` },
+    headers: polarHeaders(env),
   });
   if (response.status === 404) return null;
   if (!response.ok) throw new Error(`Polar checkout lookup failed (${response.status})`);

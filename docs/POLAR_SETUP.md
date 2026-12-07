@@ -98,6 +98,17 @@ Copy the **Discount ID**.
 
 Copy the token (it starts with `polar_oat_`). It is shown once. Never put it in the app or in Git.
 
+## Polar API migration check
+
+Use a sandbox organization, product, trial discount, and test payment. Verify the Worker on
+both `2026-10` and `2027-01`: create a trial-price and a full-price checkout, finish a sandbox
+payment, then verify the paid-checkout ID, product, amount, and currency. Test the payment-enabled
+Mac build in an isolated profile with the sandbox license: activate, check again, deactivate, and
+re-activate. An unversioned routing 404 must preserve the saved key; a licence-specific inactive
+response must still revoke it. The Mac uses its own pin and a one-time default fallback for the
+known version-router response, independent of the Worker. Check any configured dashboard webhook
+separately. Do not copy production keys or tokens into the test.
+
 ## Step 6. Deploy the checkout Worker on Cloudflare
 
 From the repository, on your Mac:
@@ -113,6 +124,7 @@ Edit `server/checkout/wrangler.toml`:
 
 - `id` under `[[kv_namespaces]]`: the KV id just printed
 - `POLAR_API`: `https://sandbox-api.polar.sh` (already set for testing)
+- `POLAR_VERSION`: the Worker defaults to `2026-10`. Test checkout creation and paid lookup before changing the pin.
 - `PRODUCT_ID`: from step 3
 - `TRIAL_DISCOUNT_ID`: from step 4
 - `SUCCESS_URL`: leave empty for now (Polar shows its own confirmation page). Later, a thank-you

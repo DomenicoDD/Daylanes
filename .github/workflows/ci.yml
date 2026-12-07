@@ -16,6 +16,8 @@ jobs:
       - uses: actions/checkout@v4
       - name: Build the app (free build, no payments or Calendar)
         run: ./bin/build-desktop
+      - name: Build the app with payments enabled
+        run: TRACKER_ENABLE_PAYMENTS=1 TRACKER_SIGN_IDENTITY=- TRACKER_BUILD_DIR="$RUNNER_TEMP/daylanes-payments" ./bin/build-desktop
       - name: Swift checks
         run: |
           set -eu
@@ -34,6 +36,8 @@ jobs:
           "$out/calendar"
           xcrun swiftc -parse-as-library desktop/UpdateFeed.swift desktop/UpdateInstaller.swift tests/UpdateChecks.swift -o "$out/updates"
           "$out/updates"
+          xcrun swiftc -parse-as-library desktop/PolarLicenseAPI.swift tests/PolarLicenseChecks.swift -o "$out/polar"
+          "$out/polar"
 
   reference:
     name: Python reference and checkout Worker tests

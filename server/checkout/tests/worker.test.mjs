@@ -55,6 +55,7 @@ test("checkout applies the trial discount only inside the trial", async (t) => {
   assert.deepEqual(inside, { url: "https://sandbox.polar.sh/checkout/abc", price: 29 });
   assert.equal(sent[0].url, "https://sandbox-api.polar.sh/v1/checkouts/");
   assert.equal(sent[0].init.headers.Authorization, "Bearer polar_oat_test");
+  assert.equal(sent[0].init.headers["Polar-Version"], "2026-10");
   assert.deepEqual(sent[0].body, {
     products: ["product-1"], allow_discount_codes: true,
     success_url: "https://daylanes.app/thanks?checkout_id={CHECKOUT_ID}",
@@ -98,6 +99,7 @@ test("paid checkout exposes the discounted purchase value without customer detai
   t.mock.method(globalThis, "fetch", async (url, init) => {
     assert.equal(url, `${env.POLAR_API}/v1/checkouts/${ID}`);
     assert.equal(init.headers.Authorization, "Bearer polar_oat_test");
+    assert.equal(init.headers["Polar-Version"], "2026-10");
     return Response.json({
       id: ID, product_id: env.PRODUCT_ID, status: "succeeded", currency: "usd",
       net_amount: 2900, tax_amount: 638, total_amount: 3538,
@@ -131,4 +133,22 @@ test("only a successful Daylanes checkout with a positive amount counts", async 
   assert.equal(await paidCheckout(env, ID), null);
   fetch.mock.mockImplementationOnce(async () => new Response(null, { status: 403 }));
   await assert.rejects(paidCheckout(env, ID), /403/);
+});
+
+
+test("the configured Polar version applies to creation and paid lookup", async (t) => {
+  const env = { ...environment(), POLAR_VERSION: "2027-01" };
+  const fetch = t.mock.method(globalThis, "fetch", async (_url, init) => {
+    assert.equal(init.headers["Polar-Version"], "2027-01");
+    if (init.method === "POST") {
+      assert.deepEqual(JSON.parse(init.body).products, [env.PRODUCT_ID]);
+      return Response.json({ url: "https://sandbox.polar.sh/checkout/example" }, { status: 201 });
+    }
+    return Response.json({
+      id: ID, product_id: env.PRODUCT_ID, status: "succeeded", net_amount: 3900, currency: "usd",
+    });
+  });
+  assert.equal((await worker.fetch(post("/checkout", { install_id: ID }), env)).status, 200);
+  assert.equal((await paidCheckout(env, ID)).value, 39);
+  assert.equal(fetch.mock.callCount(), 2);
 });
