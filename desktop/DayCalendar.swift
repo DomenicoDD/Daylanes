@@ -653,6 +653,10 @@ struct DayCalendar: View {
                     .padding(.leading, 11)
             }
         }
+        // Over the bands and stripes, the text keeps a plate of its own so it stays legible.
+        .padding(activity == nil ? 0 : 3)
+        .background(activity == nil ? Color.clear : Theme.card.opacity(0.85),
+                    in: RoundedRectangle(cornerRadius: 5, style: .continuous))
         .padding(.leading, 7)
         .padding(.trailing, 4)
         .padding(.vertical, size >= 20 ? 4 : 0)

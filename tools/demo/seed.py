@@ -79,11 +79,14 @@ DAY_PLANS = [
 ]
 
 # Today the long Northwind stretch has short detours in it, as real days do: a Slack glance, a quick
-# reply for Lumen, a look at Mail. The Timeline folds them into one Northwind block.
+# reply for Lumen, a look at Mail, and two short breaks. The Timeline folds them into one Northwind block,
+# and selecting it shows the breaks as stripes.
 TODAY_PLAN = [step for step in DAY_PLANS[0] if step[0] != 14.15] + [
-    (14.15, 30, "chrome", "Northwind web", 142), (14.65, 1, "slack", None, None),
+    (14.15, 12, "chrome", "Northwind web", 142), (14.4, 14, "chrome", "Northwind web", 142),
+    (14.65, 1, "slack", None, None),
     (14.68, 22, "chrome", "Northwind web", 142), (15.05, 2, "slack", "Lumen app", None),
-    (15.1, 40, "chrome", "Northwind web", 142), (15.77, 1, "mail", None, None),
+    (15.1, 15, "chrome", "Northwind web", 142), (15.45, 18, "chrome", "Northwind web", 142),
+    (15.77, 1, "mail", None, None),
 ]
 # Over lunch, away from the Mac: messages to a Lumen agent from the phone (minutes after 13:00).
 PHONE_PROMPTS = [6, 12, 19]
