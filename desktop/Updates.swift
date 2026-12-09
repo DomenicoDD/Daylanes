@@ -32,6 +32,8 @@ final class UpdateChecker: ObservableObject {
     /// Set by Install and Restart in the update alert: restart as soon as the download is checked.
     private var restartWhenReady = false
     private var readyVersion: String?
+    /// Set once the swap has been started, so it is never started twice.
+    private var restarting = false
     private let interval: TimeInterval = 3600
     /// When the last background check started, so waking the Mac doesn't check again straight away.
     private var lastCheck: Date?
@@ -227,13 +229,17 @@ final class UpdateChecker: ObservableObject {
     }
 
     /// Quits Daylanes; a helper swaps in the new version and opens it again.
+    /// Runs once: quitting can take a moment while the recorder saves, and a second click on the notice
+    /// in that time must not start a second swap (that is how the 0.5.1 update lost the app).
     func restartToUpdate() {
-        guard isReady, case .ready(let app) = install else { return }
+        guard !restarting, isReady, case .ready(let app) = install else { return }
         restartWhenReady = false
+        restarting = true
         do {
             try UpdateInstaller.scheduleSwap(of: app, version: readyVersion)
             NSApp.terminate(nil)
         } catch {
+            restarting = false
             install = .failed(error.localizedDescription)
             let alert = NSAlert()
             alert.alertStyle = .warning

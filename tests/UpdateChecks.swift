@@ -112,7 +112,33 @@ struct UpdateChecks {
         precondition(version(target) == "0.4.10")
         precondition(leftovers().isEmpty)
 
-        // 6. Nothing installed yet: the new app is simply put in place.
+        // 6. Two copies started at once (a double click while quitting, the 0.5.1 failure): exactly one
+        // installs, the app is intact, and no temporary bundles are left.
+        try reset()
+        let waitFor = try backgroundPid()
+        let first = Process(), second = Process()
+        for swap in [first, second] {
+            swap.executableURL = URL(fileURLWithPath: "/bin/sh")
+            swap.arguments = [script.path, waitFor, staged.path, target.path, "0", "0.5.0", log.path]
+            try swap.run()
+        }
+        first.waitUntilExit()
+        second.waitUntilExit()
+        precondition(first.terminationStatus == 0 && second.terminationStatus == 0)
+        precondition(version(target) == "0.5.0")
+        precondition(version(previous) == "0.4.10")
+        precondition(leftovers().isEmpty, "leftovers after a double start: \(leftovers())")
+        precondition(!files.fileExists(atPath: staged.deletingLastPathComponent().appending(path: "swap.lock").path))
+
+        // 7. A stale lock from a swap that died doesn't block the next one.
+        try reset()
+        let stale = staged.deletingLastPathComponent().appending(path: "swap.lock")
+        try files.createDirectory(at: stale, withIntermediateDirectories: true)
+        try "99999999".write(to: stale.appending(path: "pid"), atomically: true, encoding: .utf8)
+        precondition(try runSwap(script, ["1", staged.path, target.path, "0", "0.5.0", log.path]) == 0)
+        precondition(version(target) == "0.5.0")
+
+        // 8. Nothing installed yet: the new app is simply put in place.
         try reset()
         try files.removeItem(at: target)
         precondition(try runSwap(script, ["1", staged.path, target.path, "0", "0.5.0", log.path]) == 0)

@@ -33,7 +33,8 @@ Applications) then update themselves (`desktop/UpdateInstaller.swift`):
    signed by the **same Apple team** as the running copy with the same bundle ID, pass Gatekeeper
    (`spctl`, so it must be notarized), be exactly the feed's version and be newer than this one.
 3. The pill reads **Restart to Update**. One click starts a small helper script and quits Daylanes;
-   the script waits for the app to exit and then:
+   the pill can't start a second swap while Daylanes is quitting, and the script holds a lock
+   (`swap.lock` in the update folder) so only one copy ever runs. It waits for the app to exit and then:
    - checks the downloaded app is complete (Info.plist, executable, the expected version,
      `codesign --verify --deep --strict`); if not, it stops without touching the installed app;
    - copies it next to the installed app as a hidden `.Daylanes.app.incoming-<pid>` and checks that

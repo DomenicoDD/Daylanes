@@ -236,7 +236,8 @@ enum UpdateInstaller {
     ///
     /// The installed app is never touched until a complete, verified copy of the new one sits next to
     /// it in the same folder. The swap is then two renames on one volume, and the old app is kept until
-    /// the new one in its place passes `codesign --verify`; any failure puts the old app back. The
+    /// the new one in its place passes `codesign --verify`; any failure puts the old app back. A lock
+    /// lets only one copy of the script run at a time. The
     /// staged copy is copied, not moved, so a failed attempt can be tried again. The old app ends up as
     /// Previous.app beside the staged one, until the next download clears the folder.
     static let swapScript = #"""
@@ -270,6 +271,20 @@ enum UpdateInstaller {
     }
 
     say "update: $new -> $target (version ${version:-any}, waiting for pid $pid)"
+    # Only one swap at a time: a second copy (a double click on Restart to Update) leaves it to the first.
+    lock="$staging/swap.lock"
+    if ! mkdir "$lock" 2>/dev/null; then
+      owner=$(cat "$lock/pid" 2>/dev/null)
+      if [ -n "$owner" ] && kill -0 "$owner" 2>/dev/null; then
+        say "another swap (pid $owner) is already running, leaving it to that one"
+        exit 0
+      fi
+      say "taking over a stale lock from pid ${owner:-unknown}"
+      rm -rf "$lock"
+      mkdir "$lock" 2>/dev/null || { say "couldn't take the lock, not updating"; exit 1; }
+    fi
+    echo "$$" >"$lock/pid"
+    trap 'rm -rf "$lock"' EXIT
     waited=0
     while kill -0 "$pid" 2>/dev/null; do
       waited=$((waited + 1))
@@ -278,6 +293,10 @@ enum UpdateInstaller {
     done
     say "pid $pid has quit"
 
+    if [ -n "$version" ] && [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$target/Contents/Info.plist" 2>/dev/null)" = "$version" ] && intact "$target"; then
+      reopen=0
+      finish "$version is already installed" 0
+    fi
     intact "$new" || finish "the downloaded app is incomplete, the installed app is untouched" 1
 
     folder=$(dirname "$target")
@@ -299,7 +318,7 @@ enum UpdateInstaller {
         finish "couldn't move the installed app aside, it is untouched" 1
       fi
     fi
-    if ! step /bin/mv "$incoming" "$target"; then
+    if [ -e "$target" ] || ! step /bin/mv "$incoming" "$target"; then
       rm -rf "$incoming"
       if [ -e "$backup" ] && [ ! -e "$target" ]; then step /bin/mv "$backup" "$target"; fi
       finish "couldn't move the new app into place, the previous app was put back" 1
