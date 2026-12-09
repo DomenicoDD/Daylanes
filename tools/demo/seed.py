@@ -78,6 +78,16 @@ DAY_PLANS = [
      (16.4, 75, "chrome", "Northwind web", 139)],
 ]
 
+# Today the long Northwind stretch has short detours in it, as real days do: a Slack glance, a quick
+# reply for Lumen, a look at Mail. The Timeline folds them into one Northwind block.
+TODAY_PLAN = [step for step in DAY_PLANS[0] if step[0] != 14.15] + [
+    (14.15, 30, "chrome", "Northwind web", 142), (14.65, 1, "slack", None, None),
+    (14.68, 22, "chrome", "Northwind web", 142), (15.05, 2, "slack", "Lumen app", None),
+    (15.1, 40, "chrome", "Northwind web", 142), (15.77, 1, "mail", None, None),
+]
+# Over lunch, away from the Mac: messages to a Lumen agent from the phone (minutes after 13:00).
+PHONE_PROMPTS = [6, 12, 19]
+
 # Agent threads: provider, folder, branch, model, start hour, (turn minutes...), gap minutes between turns
 AGENT_PLANS = [
     [("claude", "northwind-web", "checkout-v2", "claude-opus-4-8", 9.6, [14, 22, 9, 31, 12], 6),
@@ -232,7 +242,7 @@ def seed_activity(con, home, zone, today, now):
     if rich_today or today.weekday() >= 5:
         days.append((today, True))
     for index, (day, is_today) in enumerate(days):
-        plan = DAY_PLANS[index % len(DAY_PLANS)] if not is_today else DAY_PLANS[0]
+        plan = DAY_PLANS[index % len(DAY_PLANS)] if not is_today else TODAY_PLAN
         agents = AGENT_PLANS[index % len(AGENT_PLANS)] if not is_today else AGENT_PLANS[0]
         start_of_day = datetime.combine(day, time(0), tzinfo=zone)
         limit = now - timedelta(minutes=4) if is_today else None
@@ -288,6 +298,17 @@ def seed_activity(con, home, zone, today, now):
                                     input=tokens_in, cached=cached, output=output, prompt_tokens=tokens_in + cached,
                                     recorded_usd=f"{usd:.4f}"))
                 at = end + timedelta(minutes=gap if is_today else max(2, gap + rng.randint(-3, 3)))
+        if is_today:
+            project, path = folders["lumen-app"]
+            common = {"provider": "claude", "session": f"demo-phone-{day}", "folder": path, "branch": "onboarding",
+                      "project": project, "model": "claude-opus-4-8"}
+            for minute in PHONE_PROMPTS:
+                at = start_of_day + timedelta(hours=13, minutes=minute)
+                if limit and at + timedelta(minutes=4) > limit:
+                    break
+                entries.append(dict(common, id=f"demo:phone:{day}:{minute}:prompt", kind="prompt", at=millis(at)))
+                entries.append(dict(common, id=f"demo:phone:{day}:{minute}:runtime", kind="runtime", at=millis(at),
+                                    millis=3 * 60_000, label="active session estimate"))
         # A call logged by hand on some days.
         if index % 3 == 1:
             at = start_of_day + timedelta(hours=12, minutes=15)

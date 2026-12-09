@@ -706,6 +706,7 @@ PHONE_LEAD = 2 * 60 * 1000  # reading the reply and typing before a prompt
 PHONE_TAIL = 2 * 60 * 1000  # reading the answer after the last one
 PHONE_GAP = 10 * 60 * 1000  # prompts this close together are one stretch of work
 PHONE_MINIMUM = 30 * 1000
+MAC_IDLE = 2 * 60 * 1000
 
 
 def union(spans):
@@ -727,7 +728,8 @@ def phone_spans(prompts, busy, start, end):
     by_project = {}
     for at, name in sorted(prompts):
         by_project.setdefault(name, []).append(at)
-    taken = union(busy)
+    # Recording stops two minutes after your last input, so you were at the Mac until then.
+    taken = union((busy_start, busy_end + MAC_IDLE) for busy_start, busy_end in busy)
     result = []
     for name, times in by_project.items():
         stretches = []

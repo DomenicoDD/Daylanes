@@ -524,6 +524,7 @@ enum EntryStore {
     /// Prompts this close together are one stretch of work.
     static let phoneGap = 10 * 60 * 1000
     static let phoneMinimum = 30 * 1000
+    static let macIdle = 2 * 60 * 1000
 
     /// Time spent prompting agents away from this Mac: per project, prompts less than `phoneGap` apart make one
     /// stretch from `phoneLead` before the first to `phoneTail` after the last. Time the Mac was in use is left out,
@@ -534,7 +535,8 @@ enum EntryStore {
         for prompt in prompts.sorted(by: { $0.at != $1.at ? $0.at < $1.at : pyLess($0.project, $1.project) }) {
             byProject.append(prompt.at, to: prompt.project)
         }
-        let taken = Billing.union(busy.map { (start: $0.0, end: $0.1) })
+        // Recording stops two minutes after your last input, so you were at the Mac until then.
+        let taken = Billing.union(busy.map { (start: $0.0, end: $0.1 + macIdle) })
         var result: [(Int, Int, String)] = []
         for (project, times) in byProject.pairs {
             var stretches: [(Int, Int)] = []

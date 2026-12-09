@@ -795,7 +795,7 @@ struct DayCalendar: View {
                 span.amount.map { costText($0, currency: editing.currency) }
             } else { nil }
             return Appearance(title: span.project,
-                              subtitle: [duration(span.billedMillis / 1000) + " billed", money].compactMap { $0 }.joined(separator: " · "),
+                              subtitle: [duration(span.billedMillis / 1000), money].compactMap { $0 }.joined(separator: " · "),
                               tint: tint, fill: tint.opacity(0.14), dashed: span.amount == nil)
         case let .agent(thread, run):
             let tint = ProjectColor.color(for: thread.project)
