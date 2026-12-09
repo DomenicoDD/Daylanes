@@ -42,21 +42,107 @@ struct UpdateChecks {
         print("UpdateChecks passed")
     }
 
-    /// The swap script waits for the old process, replaces the app and leaves no backup behind.
+    /// The swap script waits for the old app to quit, swaps in a verified new app, keeps the old one as
+    /// Previous.app, and never leaves the installed app missing or broken when something fails.
     static func checkSwapScript() throws {
         let files = FileManager.default
         let root = files.temporaryDirectory.appending(path: "daylanes-swap-\(UUID().uuidString)")
         defer { try? files.removeItem(at: root) }
         let target = root.appending(path: "Apps folder/Daylanes.app")
         let staged = root.appending(path: "Updates/0.5.0/Daylanes.app")
-        for (app, text) in [(target, "old"), (staged, "new")] {
-            try files.createDirectory(at: app, withIntermediateDirectories: true)
-            try text.write(to: app.appending(path: "version"), atomically: true, encoding: .utf8)
-        }
+        let previous = root.appending(path: "Updates/0.5.0/Previous.app")
+        let log = root.appending(path: "Logs/update.log")
         let script = root.appending(path: "swap.sh")
         try UpdateInstaller.swapScript.write(to: script, atomically: true, encoding: .utf8)
 
-        // A stand-in for the old app that isn't our child, so it is reaped (not left a zombie) on exit.
+        func version(_ app: URL) -> String? {
+            NSDictionary(contentsOf: app.appending(path: "Contents/Info.plist"))?["CFBundleShortVersionString"] as? String
+        }
+        func reset() throws {
+            for url in [target.deletingLastPathComponent(), staged.deletingLastPathComponent()] {
+                try? files.removeItem(at: url)
+            }
+            try makeApp(at: target, version: "0.4.10")
+            try makeApp(at: staged, version: "0.5.0")
+        }
+        func leftovers() -> [String] {
+            ((try? files.contentsOfDirectory(atPath: target.deletingLastPathComponent().path)) ?? [])
+                .filter { $0 != "Daylanes.app" }
+        }
+
+        // 1. A normal update: waits for the old process, installs the new app, keeps the old one.
+        try reset()
+        let pid = try backgroundPid()
+        let status = try runSwap(script, [pid, staged.path, target.path, "0", "0.5.0", log.path])
+        precondition(kill(Int32(pid)!, 0) != 0, "the swap ran before the old app quit")
+        precondition(status == 0)
+        precondition(version(target) == "0.5.0")
+        precondition(version(previous) == "0.4.10")
+        precondition(files.fileExists(atPath: staged.path), "the staged copy stays for a retry")
+        precondition(leftovers().isEmpty, "no temporary bundles left in the apps folder: \(leftovers())")
+        let written = try String(contentsOf: log, encoding: .utf8)
+        precondition(written.contains("finished: installed 0.5.0"), written)
+
+        // 2. An incomplete download (the 0.5.1 failure): the installed app is never touched.
+        try reset()
+        try files.removeItem(at: staged.appending(path: "Contents/MacOS"))
+        precondition(try runSwap(script, ["1", staged.path, target.path, "0", "0.5.0", log.path]) == 1)
+        precondition(version(target) == "0.4.10")
+        precondition(leftovers().isEmpty)
+
+        // 3. The wrong version staged: the installed app is never touched.
+        try reset()
+        precondition(try runSwap(script, ["1", staged.path, target.path, "0", "0.6.0", log.path]) == 1)
+        precondition(version(target) == "0.4.10")
+
+        // 4. A staged app whose signature no longer matches its contents: rejected before the swap.
+        try reset()
+        try "tampered".write(to: staged.appending(path: "Contents/Resources/extra.txt"), atomically: true, encoding: .utf8)
+        precondition(try runSwap(script, ["1", staged.path, target.path, "0", "0.5.0", log.path]) == 1)
+        precondition(version(target) == "0.4.10")
+        precondition(leftovers().isEmpty)
+
+        // 5. The apps folder can't be written: the installed app stays where it is.
+        try reset()
+        let folder = target.deletingLastPathComponent()
+        try files.setAttributes([.posixPermissions: 0o555], ofItemAtPath: folder.path)
+        let locked = try runSwap(script, ["1", staged.path, target.path, "0", "0.5.0", log.path])
+        try files.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder.path)
+        precondition(locked == 1)
+        precondition(version(target) == "0.4.10")
+        precondition(leftovers().isEmpty)
+
+        // 6. Nothing installed yet: the new app is simply put in place.
+        try reset()
+        try files.removeItem(at: target)
+        precondition(try runSwap(script, ["1", staged.path, target.path, "0", "0.5.0", log.path]) == 0)
+        precondition(version(target) == "0.5.0")
+    }
+
+    /// A small signed app bundle (ad hoc) with the given version.
+    static func makeApp(at app: URL, version: String) throws {
+        let files = FileManager.default
+        let contents = app.appending(path: "Contents")
+        try files.createDirectory(at: contents.appending(path: "MacOS"), withIntermediateDirectories: true)
+        try files.createDirectory(at: contents.appending(path: "Resources"), withIntermediateDirectories: true)
+        let info: NSDictionary = ["CFBundleExecutable": "Daylanes", "CFBundleIdentifier": "com.example.daylanes-swap-test",
+                                  "CFBundleShortVersionString": version, "CFBundleVersion": "1",
+                                  "CFBundlePackageType": "APPL"]
+        info.write(to: contents.appending(path: "Info.plist"), atomically: true)
+        try files.copyItem(atPath: "/usr/bin/true", toPath: contents.appending(path: "MacOS/Daylanes").path)
+        try "v\(version)".write(to: contents.appending(path: "Resources/version.txt"), atomically: true, encoding: .utf8)
+        let sign = Process()
+        sign.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
+        sign.arguments = ["--force", "--sign", "-", app.path]
+        sign.standardOutput = FileHandle.nullDevice
+        sign.standardError = FileHandle.nullDevice
+        try sign.run()
+        sign.waitUntilExit()
+        precondition(sign.terminationStatus == 0, "couldn't ad hoc sign the test app")
+    }
+
+    /// A stand-in for the old app that isn't our child, so it is reaped (not left a zombie) on exit.
+    static func backgroundPid() throws -> String {
         let launcher = Process()
         launcher.executableURL = URL(fileURLWithPath: "/bin/sh")
         launcher.arguments = ["-c", "sleep 0.5 >/dev/null 2>&1 & echo $!"]
@@ -67,16 +153,15 @@ struct UpdateChecks {
         let pid = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
             .trimmingCharacters(in: .whitespacesAndNewlines)
         precondition(Int32(pid) != nil)
+        return pid
+    }
+
+    static func runSwap(_ script: URL, _ arguments: [String]) throws -> Int32 {
         let swap = Process()
         swap.executableURL = URL(fileURLWithPath: "/bin/sh")
-        swap.arguments = [script.path, pid, staged.path, target.path, "0"]
+        swap.arguments = [script.path] + arguments
         try swap.run()
         swap.waitUntilExit()
-        precondition(kill(Int32(pid)!, 0) != 0, "the swap ran before the old app quit")
-        precondition(swap.terminationStatus == 0)
-        let installed = try String(contentsOf: target.appending(path: "version"), encoding: .utf8)
-        precondition(installed == "new")
-        precondition(!files.fileExists(atPath: staged.path))
-        precondition(!files.fileExists(atPath: root.appending(path: "Updates/0.5.0/Previous.app").path))
+        return swap.terminationStatus
     }
 }

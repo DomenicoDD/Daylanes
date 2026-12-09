@@ -8,9 +8,10 @@ import Security
 /// bundle ID, passes Gatekeeper (so it is notarized), is exactly the version the feed names and that
 /// version is newer than this one. When the feed lists a SHA-256 for the disk image, that must match too.
 ///
-/// Installing happens after Daylanes quits: a small shell script waits for this process to exit, moves
-/// the old app aside, moves the new one into its place and opens it. If the move fails, the old app is
-/// put back. Data, settings and the licence live outside the app bundle, so they are untouched.
+/// Installing happens after Daylanes quits: a small shell script waits for this process to exit, copies
+/// the new app next to the old one, swaps them with two renames, checks the new app where it now lives
+/// and opens it. Any failure puts the old app back, and every step goes to ~/Library/Logs/Daylanes/update.log.
+/// Data, settings and the licence live outside the app bundle, so they are untouched.
 enum UpdateInstaller {
     enum Failure: LocalizedError {
         case download(String)
@@ -224,39 +225,114 @@ enum UpdateInstaller {
 
     // MARK: Swap and relaunch
 
+    /// Where every update attempt writes what it did, step by step, so a failed swap can be explained.
+    static var logURL: URL {
+        FileManager.default.homeDirectoryForCurrentUser.appending(path: "Library/Logs/Daylanes/update.log")
+    }
+
     /// Waits for `pid` to exit, then replaces `target` with `new` and opens it. Arguments, never
-    /// interpolated: $1 pid, $2 new app, $3 app to replace, $4 1 to reopen.
+    /// interpolated: $1 pid, $2 new app, $3 app to replace, $4 1 to reopen, $5 the version `new` must
+    /// be (empty skips that check), $6 log file.
+    ///
+    /// The installed app is never touched until a complete, verified copy of the new one sits next to
+    /// it in the same folder. The swap is then two renames on one volume, and the old app is kept until
+    /// the new one in its place passes `codesign --verify`; any failure puts the old app back. The
+    /// staged copy is copied, not moved, so a failed attempt can be tried again. The old app ends up as
+    /// Previous.app beside the staged one, until the next download clears the folder.
     static let swapScript = #"""
     #!/bin/sh
-    pid=$1 new=$2 target=$3 reopen=$4
+    pid=$1 new=$2 target=$3 reopen=$4 version=$5 log=$6
+    staging=$(dirname "$new")
+    [ -n "$log" ] || log="$staging/update.log"
+    mkdir -p "$(dirname "$log")" 2>/dev/null
+    say() { printf '%s [%s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$$" "$*" >>"$log" 2>/dev/null; }
+    # Runs a command and logs it with its exit status and any output.
+    step() {
+      out=$("$@" 2>&1); status=$?
+      say "$* -> $status${out:+: $out}"
+      return $status
+    }
+    # A complete, intact app bundle, of the expected version when one is given.
+    intact() {
+      [ -f "$1/Contents/Info.plist" ] || { say "$1 has no Info.plist"; return 1; }
+      exe=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$1/Contents/Info.plist" 2>/dev/null)
+      [ -n "$exe" ] && [ -x "$1/Contents/MacOS/$exe" ] || { say "$1 has no executable '$exe'"; return 1; }
+      if [ -n "$version" ]; then
+        found=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$1/Contents/Info.plist" 2>/dev/null)
+        [ "$found" = "$version" ] || { say "$1 is version '$found', not $version"; return 1; }
+      fi
+      step /usr/bin/codesign --verify --deep --strict "$1"
+    }
+    finish() {
+      if [ "$reopen" = 1 ] && [ -d "$target" ]; then step /usr/bin/open "$target"; fi
+      say "finished: $1"
+      exit "$2"
+    }
+
+    say "update: $new -> $target (version ${version:-any}, waiting for pid $pid)"
     waited=0
     while kill -0 "$pid" 2>/dev/null; do
       waited=$((waited + 1))
-      [ "$waited" -gt 1200 ] && exit 1
+      if [ "$waited" -gt 1200 ]; then say "pid $pid still running after 120 s, not updating"; exit 1; fi
       sleep 0.1
     done
-    backup="$(dirname "$new")/Previous.app"
-    rm -rf "$backup"
-    if mv "$target" "$backup"; then
-      if mv "$new" "$target" || /usr/bin/ditto "$new" "$target"; then
-        rm -rf "$backup"
-      else
-        rm -rf "$target"
-        mv "$backup" "$target"
+    say "pid $pid has quit"
+
+    intact "$new" || finish "the downloaded app is incomplete, the installed app is untouched" 1
+
+    folder=$(dirname "$target")
+    name=$(basename "$target")
+    incoming="$folder/.$name.incoming-$$"
+    backup="$folder/.$name.previous-$$"
+    rm -rf "$incoming" "$backup"
+
+    # 1. A full copy of the new app next to the old one, so the swap below is a rename on one volume.
+    if ! step /usr/bin/ditto "$new" "$incoming" || ! intact "$incoming"; then
+      rm -rf "$incoming"
+      finish "couldn't copy the new app into $folder, the installed app is untouched" 1
+    fi
+
+    # 2. Old app aside, new app in. Both are renames within one folder.
+    if [ -e "$target" ]; then
+      if ! step /bin/mv "$target" "$backup"; then
+        rm -rf "$incoming"
+        finish "couldn't move the installed app aside, it is untouched" 1
       fi
     fi
-    [ "$reopen" = 1 ] && /usr/bin/open "$target"
-    exit 0
+    if ! step /bin/mv "$incoming" "$target"; then
+      rm -rf "$incoming"
+      if [ -e "$backup" ] && [ ! -e "$target" ]; then step /bin/mv "$backup" "$target"; fi
+      finish "couldn't move the new app into place, the previous app was put back" 1
+    fi
+
+    # 3. Keep the old app until the new one is verified where it now lives.
+    if ! intact "$target"; then
+      failed="$folder/.$name.failed-$$"
+      if [ -e "$backup" ]; then
+        step /bin/mv "$target" "$failed" && step /bin/mv "$backup" "$target" && rm -rf "$failed"
+      fi
+      finish "the new app failed verification after the swap, the previous app was put back" 1
+    fi
+
+    # 4. Done: keep the old app in the update folder for a manual rollback.
+    if [ -e "$backup" ]; then
+      rm -rf "$staging/Previous.app"
+      step /bin/mv "$backup" "$staging/Previous.app" || rm -rf "$backup"
+    fi
+    finish "installed $(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$target/Contents/Info.plist" 2>/dev/null)" 0
     """#
 
     /// Starts the script that swaps in `staged` once this process has quit. The caller then quits.
-    static func scheduleSwap(of staged: URL, replacing target: URL = currentBundle, reopen: Bool = true) throws {
+    static func scheduleSwap(of staged: URL, replacing target: URL = currentBundle, version: String? = nil,
+                             reopen: Bool = true) throws {
         let script = staged.deletingLastPathComponent().appending(path: "swap.sh")
         try swapScript.write(to: script, atomically: true, encoding: .utf8)
+        let expected = version
+            ?? (Bundle(url: staged)?.infoDictionary?["CFBundleShortVersionString"] as? String) ?? ""
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/sh")
         process.arguments = [script.path, String(ProcessInfo.processInfo.processIdentifier),
-                             staged.path, target.path, reopen ? "1" : "0"]
+                             staged.path, target.path, reopen ? "1" : "0", expected, logURL.path]
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice

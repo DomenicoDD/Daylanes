@@ -231,7 +231,7 @@ final class UpdateChecker: ObservableObject {
         guard isReady, case .ready(let app) = install else { return }
         restartWhenReady = false
         do {
-            try UpdateInstaller.scheduleSwap(of: app)
+            try UpdateInstaller.scheduleSwap(of: app, version: readyVersion)
             NSApp.terminate(nil)
         } catch {
             install = .failed(error.localizedDescription)
