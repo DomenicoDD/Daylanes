@@ -616,7 +616,11 @@ def toggl_intervals(conn, start, end):
 def entries_for(conn, start, end):
     projects = {row["name"]: dict(row) for row in conn.execute("SELECT * FROM projects")}
     folders = conn.execute("SELECT * FROM folders ORDER BY length(path) DESC, path").fetchall()
-    records = (dict(row) for row in conn.execute("SELECT * FROM entries WHERE at >= ? AND at < ?", (start, end)))
+    # Prompts a little outside the range too, so a stretch of phone time that crosses the edge comes out
+    # the same whatever range is asked for; it is clipped to the range below.
+    records = (dict(row) for row in conn.execute(
+        "SELECT * FROM entries WHERE (at >= ? AND at < ?) OR (kind = 'prompt' AND at >= ? AND at < ?)",
+        (start, end, start - PHONE_MARGIN, end + PHONE_MARGIN)))
     routes = github.routes(conn)
     by_branch = github.links_by_branch(conn) if routes else {}
     worktrees = {}
@@ -649,6 +653,7 @@ def entries_for(conn, start, end):
         }
         for row in toggl_intervals(conn, start, end)
     )
+    resolved = []
     for entry in sorted((*records, *automatic, *toggl), key=lambda row: (row["at"], row["id"])):
         name = entry["project"]
         folder = entry["folder"]
@@ -670,4 +675,84 @@ def entries_for(conn, start, end):
         project = projects.get(name, {})
         entry["client"] = project.get("client")
         entry["project_kind"] = project.get("kind")
-        yield entry
+        resolved.append(entry)
+    prompts = [entry for entry in resolved if entry["kind"] == "prompt"]
+    if not prompts:
+        yield from resolved
+        return
+    resolved = [entry for entry in resolved if entry["kind"] != "prompt"]
+    # A thread assigned to a project by hand takes its prompts with it, ahead of folder and repository rules.
+    thread_projects = {}
+    for row in conn.execute(
+            "SELECT provider, session, project, count(*) AS uses FROM entries "
+            "WHERE kind != 'prompt' AND provider IS NOT NULL AND session IS NOT NULL AND project IS NOT NULL "
+            "AND session IN (SELECT session FROM entries WHERE kind = 'prompt' AND at >= ? AND at < ?) "
+            "GROUP BY provider, session, project ORDER BY uses DESC, project",
+            (start - PHONE_MARGIN, end + PHONE_MARGIN)):
+        if row["project"]:
+            thread_projects.setdefault(f"{row['provider'] or ''}:{row['session'] or ''}", row["project"])
+    located = []
+    for prompt in prompts:
+        thread = thread_projects.get(f"{prompt['provider'] or ''}:{prompt['session']}") if prompt["session"] else None
+        if thread or prompt["project"]:
+            located.append((prompt["at"], thread or prompt["project"]))
+    busy = [(row["started_at"], row["ended_at"]) for row in conn.execute(
+        "SELECT started_at, ended_at FROM focus_blocks WHERE ended_at > ? AND started_at < ?",
+        (start - PHONE_LEAD, end + PHONE_TAIL))]
+    for span_start, span_end, name in phone_spans(located, busy, start, end):
+        project = projects.get(name, {})
+        resolved.append(dict.fromkeys(ENTRY_FIELDS) | {
+            "id": f"phone:{name}:{span_start}", "kind": "human", "at": span_start, "project": name,
+            "label": PHONE_LABEL, "millis": span_end - span_start, "input": 0, "cached": 0, "cache_write": 0,
+            "output": 0, "reimbursable": 0, "time_source": "phone",
+            "client": project.get("client"), "project_kind": project.get("kind"),
+        })
+    yield from sorted(resolved, key=lambda row: (row["at"], row["id"]))
+
+
+PHONE_LABEL = "Prompts from your phone"
+PHONE_LEAD = 2 * 60 * 1000  # reading the reply and typing before a prompt
+PHONE_TAIL = 2 * 60 * 1000  # reading the answer after the last one
+PHONE_GAP = 10 * 60 * 1000  # prompts this close together are one stretch of work
+PHONE_MINIMUM = 30 * 1000
+MAC_IDLE = 2 * 60 * 1000
+PHONE_MARGIN = 12 * 60 * 60 * 1000  # how far outside the range prompts are read
+
+
+def union(spans):
+    merged = []
+    for span_start, span_end in sorted(spans):
+        if span_end <= span_start:
+            continue
+        if merged and span_start <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], span_end)
+        else:
+            merged.append([span_start, span_end])
+    return [tuple(span) for span in merged]
+
+
+def phone_spans(prompts, busy, start, end):
+    """Time spent prompting agents away from this Mac: per project, prompts less than PHONE_GAP apart make one
+    stretch from PHONE_LEAD before the first to PHONE_TAIL after the last. Time the Mac was in use is left out,
+    because the Mac already records it."""
+    by_project = {}
+    for at, name in sorted(prompts):
+        by_project.setdefault(name, []).append(at)
+    # Recording stops two minutes after your last input, so you were at the Mac until then.
+    taken = union((busy_start, busy_end + MAC_IDLE) for busy_start, busy_end in busy)
+    result = []
+    for name, times in by_project.items():
+        stretches = []
+        for at in times:
+            if stretches and at - (stretches[-1][1] - PHONE_TAIL) <= PHONE_GAP:
+                stretches[-1][1] = at + PHONE_TAIL
+            else:
+                stretches.append([at - PHONE_LEAD, at + PHONE_TAIL])
+        for stretch_start, stretch_end in union(stretches):
+            pieces = [(max(stretch_start, start), min(stretch_end, end))]
+            for block_start, block_end in taken:
+                pieces = [part for piece in pieces for part in (
+                    ((piece[0], block_start), (block_end, piece[1])) if block_end > piece[0] and block_start < piece[1]
+                    else (piece,)) if part[1] > part[0]]
+            result += [(a, b, name) for a, b in pieces if b - a >= PHONE_MINIMUM]
+    return result

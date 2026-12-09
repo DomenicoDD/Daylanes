@@ -200,7 +200,7 @@ struct Ordered<Key: Hashable, Value> {
 /// One ledger record as `store.entries_for` yields it: a stored entry, an approved activity block,
 /// or Toggl time, with the project resolved and the client and project kind added.
 struct Entry {
-    enum Source { case record, automatic, toggl }
+    enum Source { case record, automatic, toggl, phone }
 
     var source: Source
     var id: String
@@ -247,6 +247,7 @@ struct Entry {
         case .record: nil
         case .automatic: "automatic"
         case .toggl: "toggl"
+        case .phone: "phone"
         }
     }
 
@@ -411,7 +412,10 @@ enum EntryStore {
                 return (path, trimmed + "/", project)
             }
         var entries: [Entry] = []
-        for row in try db.query("SELECT * FROM entries WHERE at >= ? AND at < ?", [since, until]) {
+        // Prompts a little outside the range too, so a stretch of phone time that crosses the edge comes out
+        // the same whatever range is asked for; it is clipped to the range below.
+        for row in try db.query("SELECT * FROM entries WHERE (at >= ? AND at < ?) OR (kind = 'prompt' AND at >= ? AND at < ?)",
+                                [since, until, since - phoneMargin, until + phoneMargin]) {
             entries.append(record(row))
         }
         let approved = try db.query(
@@ -485,6 +489,83 @@ enum EntryStore {
             entry.projectKind = project?.kind
             entries[index] = entry
         }
-        return entries
+        let prompts = entries.filter { $0.kind == "prompt" }
+        if prompts.isEmpty { return entries }
+        entries.removeAll { $0.kind == "prompt" }
+        // A thread assigned to a project by hand takes its prompts with it, ahead of folder and repository rules.
+        var threadProjects: [String: String] = [:]
+        for row in try db.query("SELECT provider, session, project, count(*) AS uses FROM entries "
+                                + "WHERE kind != 'prompt' AND provider IS NOT NULL AND session IS NOT NULL AND project IS NOT NULL "
+                                + "AND session IN (SELECT session FROM entries WHERE kind = 'prompt' AND at >= ? AND at < ?) "
+                                + "GROUP BY provider, session, project ORDER BY uses DESC, project",
+                                [since - phoneMargin, until + phoneMargin]) {
+            let key = "\(row["provider"].string ?? ""):\(row["session"].string ?? "")"
+            if threadProjects[key] == nil, let project = row["project"].string, !project.isEmpty { threadProjects[key] = project }
+        }
+        var located: [(at: Int, project: String)] = []
+        for prompt in prompts {
+            let thread = prompt.session.nonEmpty.flatMap { threadProjects["\(prompt.provider ?? ""):\($0)"] }
+            if let project = thread ?? prompt.project.nonEmpty { located.append((prompt.at, project)) }
+        }
+        let busy = try db.query("SELECT started_at, ended_at FROM focus_blocks WHERE ended_at > ? AND started_at < ?",
+                                [since - phoneLead, until + phoneTail])
+            .map { (int($0["started_at"]) ?? 0, int($0["ended_at"]) ?? 0) }
+        for (start, end, project) in phoneSpans(located, busy: busy, since: since, until: until) {
+            let details = projects[project]
+            var entry = Entry(source: .phone, id: "phone:\(project):\(start)", kind: "human", at: start, project: project,
+                              label: phoneLabel, millis: end - start, input: 0, cached: 0, cacheWrite: 0, output: 0,
+                              reimbursable: 0)
+            entry.client = details?.client
+            entry.projectKind = details?.kind
+            entries.append(entry)
+        }
+        return entries.stableSorted { a, b in a.at != b.at ? a.at < b.at : pyLess(a.id, b.id) }
+    }
+
+    /// What phone time is called on the Timeline and in reports.
+    static let phoneLabel = "Prompts from your phone"
+    /// Reading the agent's reply and typing before a prompt, and reading its answer after the last one.
+    static let phoneLead = 2 * 60 * 1000
+    static let phoneTail = 2 * 60 * 1000
+    /// Prompts this close together are one stretch of work.
+    static let phoneGap = 10 * 60 * 1000
+    static let phoneMinimum = 30 * 1000
+    static let macIdle = 2 * 60 * 1000
+    /// How far outside the asked range prompts are read, so stretches crossing its edges are whole.
+    static let phoneMargin = 12 * 60 * 60 * 1000
+
+    /// Time spent prompting agents away from this Mac: per project, prompts less than `phoneGap` apart make one
+    /// stretch from `phoneLead` before the first to `phoneTail` after the last. Time the Mac was in use is left out,
+    /// because the Mac already records it.
+    static func phoneSpans(_ prompts: [(at: Int, project: String)], busy: [(Int, Int)], since: Int,
+                           until: Int) -> [(Int, Int, String)] {
+        var byProject = Ordered<String, [Int]>()
+        for prompt in prompts.sorted(by: { $0.at != $1.at ? $0.at < $1.at : pyLess($0.project, $1.project) }) {
+            byProject.append(prompt.at, to: prompt.project)
+        }
+        // Recording stops two minutes after your last input, so you were at the Mac until then.
+        let taken = Billing.union(busy.map { (start: $0.0, end: $0.1 + macIdle) })
+        var result: [(Int, Int, String)] = []
+        for (project, times) in byProject.pairs {
+            var stretches: [(Int, Int)] = []
+            for at in times {
+                if let last = stretches.last, at - (last.1 - phoneTail) <= phoneGap {
+                    stretches[stretches.count - 1].1 = at + phoneTail
+                } else {
+                    stretches.append((at - phoneLead, at + phoneTail))
+                }
+            }
+            for stretch in Billing.union(stretches.map { (start: $0.0, end: $0.1) }) {
+                var pieces: [(Int, Int)] = [(max(stretch.start, since), min(stretch.end, until))]
+                for block in taken {
+                    pieces = pieces.flatMap { piece -> [(Int, Int)] in
+                        guard block.end > piece.0, block.start < piece.1 else { return [piece] }
+                        return [(piece.0, block.start), (block.end, piece.1)].filter { $0.1 > $0.0 }
+                    }
+                }
+                result += pieces.filter { $0.1 - $0.0 >= phoneMinimum }.map { ($0.0, $0.1, project) }
+            }
+        }
+        return result
     }
 }

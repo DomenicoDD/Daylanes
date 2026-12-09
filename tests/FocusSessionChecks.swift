@@ -30,15 +30,24 @@ struct FocusSessionChecks {
         // under 30 seconds; a lone short glance stays off the calendar.
         let review = TimelineGrouping.groups([block("a", 0, 0.3), block("b", 3, 0.4), block("c", 8, 1), block("d", 30, 0.2)])
         assert(review.map { $0.map(\.id) } == [["a", "b", "c"]])
-        // Project work groups across review time in between, and ends a stretch to review.
+        // Short time without a project inside project work, and short stretches after it, join the project's block.
         let mixed = TimelineGrouping.groups([block("p1", 0, 2, project: "Site"), block("r1", 2, 1), block("p2", 4, 2, project: "Site"),
                                              block("r2", 7, 1)])
-        assert(mixed.map { $0.map(\.id) } == [["p1", "p2"], ["r1"], ["r2"]])
-        // Another project ends the stretch; ignored time groups on its own.
+        assert(mixed.map { $0.map(\.id) } == [["p1", "r1", "p2", "r2"]])
+        assert(TimelineGrouping.lead(mixed[0]) == .project("Site"))
+        // A short reply in another project and a little ignored time fold into the stretch around them.
         let switching = TimelineGrouping.groups([block("s1", 0, 2, project: "Site"), block("o1", 3, 2, project: "Other"),
                                                  block("s2", 6, 2, project: "Site"), block("i1", 9, 1, ignored: true),
                                                  block("i2", 12, 1, ignored: true)])
-        assert(switching.map { $0.map(\.id) } == [["s1"], ["o1"], ["s2"], ["i1", "i2"]])
+        assert(switching.map { $0.map(\.id) } == [["s1", "o1", "s2", "i1", "i2"]])
+        assert(TimelineGrouping.shares(switching[0]).map(\.lead) == [.project("Site"), .project("Other"), .ignored])
+        // Real work on another project stays its own block, and blocks never overlap.
+        let long = TimelineGrouping.groups([block("a1", 0, 20, project: "Site"), block("b1", 20, 15, project: "Other"),
+                                            block("a2", 36, 20, project: "Site"), block("g", 40, 0.5)])
+        assert(long.map { $0.map(\.id) } == [["a1"], ["b1"], ["a2", "g"]])
+        // Mostly time without a project stays a block to review, even with a little project time inside.
+        let review2 = TimelineGrouping.groups([block("u1", 0, 6), block("s", 6, 1, project: "Site"), block("u2", 7, 6)])
+        assert(review2.count == 1 && TimelineGrouping.lead(review2[0]) == .review(client: nil))
         // More than ten minutes apart stays apart.
         assert(TimelineGrouping.groups([block("x", 0, 1, project: "Site"), block("y", 12, 1, project: "Site")]).count == 2)
     }

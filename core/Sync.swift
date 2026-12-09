@@ -4,7 +4,7 @@ import Foundation
 enum Sync {
     /// Raise when an importer change should apply to history already imported: the next full sync reads
     /// every log again, once. Keep equal to IMPORTER_VERSION in tracker/importers.py.
-    static let importerVersion = 3
+    static let importerVersion = 4
 
     static let providers = ["codex", "claude", "opencode", "amp", "droid", "codebuff", "cline", "hermes", "pi", "openclaw",
                             "goose", "kilo", "kimi", "qwen", "copilot", "gemini", "antigravity", "grok", "zcode", "dsh"]

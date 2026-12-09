@@ -602,6 +602,16 @@ enum Focus {
             }
             blocks.append(block)
         }
+        // Prompts sent to agents while the Mac was idle, as your time on the thread's project.
+        for entry in try EntryStore.entries(db, since: since, until: until) where entry.source == .phone {
+            blocks.append(.object([("id", .string(entry.id)), ("app_id", .null), ("app_name", .optional(entry.label)),
+                                   ("started_at", .int(Int64(entry.at))), ("ended_at", .int(Int64(entry.at + (entry.millis ?? 0)))),
+                                   ("closed", .bool(true)), ("project", .optional(entry.project)), ("ignored", .bool(false)),
+                                   ("keyword", .null), ("tag", .null), ("client", .optional(entry.client)),
+                                   ("github_repo", .null), ("github_pr", .null), ("slack_workspace_id", .null),
+                                   ("slack_workspace", .null), ("chrome_profile_id", .null), ("main_title", .null),
+                                   ("main_address", .null), ("time_source", .string("phone"))]))
+        }
         return sortedNewestFirst(blocks)
     }
 

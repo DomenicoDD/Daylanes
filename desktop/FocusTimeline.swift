@@ -37,13 +37,14 @@ final class TrackerLifecycle: NSObject, NSApplicationDelegate {
 }
 
 enum TimeSource: String, Decodable, CaseIterable {
-    case automatic, toggl, manual
+    case automatic, toggl, manual, phone
 
     var label: String {
         switch self {
         case .automatic: "Auto-tracked"
         case .toggl: "Toggl Track"
         case .manual: "Logged time"
+        case .phone: "From your phone"
         }
     }
 
@@ -52,6 +53,7 @@ enum TimeSource: String, Decodable, CaseIterable {
         case .automatic: "app"
         case .toggl: "arrow.down.circle"
         case .manual: "pencil.circle"
+        case .phone: "iphone"
         }
     }
 
@@ -63,6 +65,7 @@ enum TimeSource: String, Decodable, CaseIterable {
         case .automatic: .accentColor
         case .toggl: .teal
         case .manual: .indigo
+        case .phone: .mint
         }
     }
 }
@@ -117,7 +120,7 @@ struct FocusRow: Decodable, Identifiable {
     }
     var tint: Color {
         if timeSource == .toggl { return .teal }
-        if timeSource == .manual { return ProjectColor.color(for: project) }
+        if timeSource == .manual || timeSource == .phone { return ProjectColor.color(for: project) }
         if ignored { return .secondary }
         return project.map { ProjectColor.color(for: $0) } ?? .orange
     }
@@ -695,6 +698,7 @@ struct FocusTimeline: View {
     private func blockDescription(_ block: FocusRow) -> String {
         let source = block.timeSource.label
         if block.timeSource == .toggl { return block.timeSource.calendarLabel }
+        if block.timeSource == .phone { return "\(source) · prompts to agents while the Mac was idle" }
         if block.timeSource == .manual {
             return [block.timeSource.label, block.tag.map(\.capitalized), block.mainTitle].compactMap { $0 }.joined(separator: " · ")
         }

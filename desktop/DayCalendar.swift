@@ -324,12 +324,15 @@ struct DayCalendar: View {
     }
 
     private func humanColumn(includeImports: Bool) -> Column {
-        let automatic = day.blocks.filter { $0.timeSource == .automatic }
+        // Time prompting agents from your phone sits in your lane too, grouped with the work around it.
+        let automatic = day.blocks.filter { $0.timeSource == .automatic || $0.timeSource == .phone }
+        let phone = day.blocks.filter { $0.timeSource == .phone }.reduce(0.0) { $0 + $1.seconds }
         let assigned = day.completedAppTime.filter { $0.project != nil }.reduce(0.0) { $0 + $1.seconds }
         let review = day.unassignedAppSeconds
         var summary = assigned == 0 && review == 0 ? (recorder.enabled ? "No completed app time" : "Snoozed")
             : review > 0 ? "\(duration(assigned)) assigned · \(duration(review)) to assign" : "\(duration(assigned)) assigned"
         // One block per stretch of work, so short app switches don't fill the lane with tiny chips.
+        if phone > 0 { summary += " · \(duration(phone)) from your phone" }
         var items = TimelineGrouping.groups(automatic).filter { previewSource == nil || !$0[0].ignored }.map { rows in
             Item(id: rows[0].id, start: rows[0].startedAt, end: rows.map(\.endedAt).max() ?? rows[0].endedAt,
                  lane: 0, kind: rows.count == 1 ? .block(rows[0]) : .session(rows))
@@ -603,7 +606,8 @@ struct DayCalendar: View {
                         inspector.show(id: item.id, title: style.title, AnyView(detail(item, editing: editing).environmentObject(recorder)))
                     }
                 } label: {
-                    blockLabel(style, size: size, selected: inspector.id == item.id)
+                    blockLabel(style, size: size, selected: inspector.id == item.id,
+                               activity: inspector.id == item.id ? activity(item) : nil)
                 }
                 .buttonStyle(.plain)
             } else {
@@ -617,7 +621,26 @@ struct DayCalendar: View {
         .accessibilityLabel("\(style.title), \(style.subtitle), \(timeText(item.start)) to \(timeText(item.end))")
     }
 
-    private func blockLabel(_ style: Appearance, size: CGFloat, selected: Bool) -> some View {
+    /// When a block of your time is selected, where in it you were active: spans as fractions of the block,
+    /// with pauses under a minute joined so the bands stay readable.
+    private func activity(_ item: Item) -> [(start: Double, end: Double)]? {
+        guard case let .session(rows) = item.kind, item.end > item.start else { return nil }
+        var spans: [(Double, Double)] = []
+        for row in rows.sorted(by: { $0.startedAt < $1.startedAt }) {
+            if let last = spans.last, row.startedAt - last.1 <= 60_000 {
+                spans[spans.count - 1].1 = max(last.1, row.endedAt)
+            } else {
+                spans.append((row.startedAt, row.endedAt))
+            }
+        }
+        let length = item.end - item.start
+        let result = spans.map { (start: ($0.0 - item.start) / length, end: ($0.1 - item.start) / length) }
+        // A block with no pauses needs no bands.
+        return result.count == 1 && result[0].start <= 0.01 && result[0].end >= 0.99 ? nil : result
+    }
+
+    private func blockLabel(_ style: Appearance, size: CGFloat, selected: Bool,
+                            activity: [(start: Double, end: Double)]? = nil) -> some View {
         VStack(alignment: .leading, spacing: 1) {
             HStack(spacing: 5) {
                 Circle().fill(style.tint).frame(width: 6, height: 6).accessibilityHidden(true)
@@ -630,11 +653,34 @@ struct DayCalendar: View {
                     .padding(.leading, 11)
             }
         }
+        // Over the bands and stripes, the text keeps a plate of its own so it stays legible.
+        .padding(activity == nil ? 0 : 3)
+        .background(activity == nil ? Color.clear : Theme.card.opacity(0.85),
+                    in: RoundedRectangle(cornerRadius: 5, style: .continuous))
         .padding(.leading, 7)
         .padding(.trailing, 4)
         .padding(.vertical, size >= 20 ? 4 : 0)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(style.fill, in: RoundedRectangle(cornerRadius: Theme.blockRadius, style: .continuous))
+        .background {
+            if let activity {
+                // Solid bands where you were active, stripes where you were away or idle.
+                GeometryReader { geometry in
+                    ZStack(alignment: .topLeading) {
+                        style.tint.opacity(0.06)
+                        Hatching().stroke(style.tint.opacity(0.28), lineWidth: 1)
+                        ForEach(Array(activity.enumerated()), id: \.offset) { _, span in
+                            style.tint.opacity(0.32)
+                                .frame(height: max(2, (span.end - span.start) * geometry.size.height))
+                                .offset(y: span.start * geometry.size.height)
+                        }
+                    }
+                }
+                .clipShape(RoundedRectangle(cornerRadius: Theme.blockRadius, style: .continuous))
+                .accessibilityHidden(true)
+            } else {
+                RoundedRectangle(cornerRadius: Theme.blockRadius, style: .continuous).fill(style.fill)
+            }
+        }
         .overlay {
             if style.dashed {
                 RoundedRectangle(cornerRadius: Theme.blockRadius, style: .continuous)
@@ -678,8 +724,16 @@ struct DayCalendar: View {
             case let .session(rows):
                 SessionEditor(rows: rows, projects: editing.projects, range: rangeText(item), saving: editing.saving) { arguments in
                     inspector.close()
-                    editing.classify(rows.filter(\.closed), arguments)
+                    editing.classify(SessionEditor.editable(rows).filter(\.closed), arguments)
                 }
+            case let .block(row) where row.timeSource == .phone:
+                details(title: row.project ?? "From your phone", lines: [
+                    rangeText(item),
+                    "Prompts to agents from your phone",
+                    "Counted from when you messaged Claude Code or Codex while this Mac was idle: two minutes before "
+                        + "the first message to two minutes after the last, minus time on the Mac. Billed as your time.",
+                    row.client ?? "",
+                ].filter { !$0.isEmpty })
             case let .block(row) where row.timeSource == .manual:
                 details(title: row.project ?? "Logged time", lines: [
                     rangeText(item),
@@ -690,13 +744,23 @@ struct DayCalendar: View {
                 details(title: row.project ?? "Toggl Track", lines: [rangeText(item), "Imported from Toggl Track",
                                                                        "Re-import from Settings → Integrations to change it."])
             case let .billing(span, agents):
+                let window = (item.end - item.start) / 1000
+                let billed = span.billedMillis / 1000
+                let money = span.amount.map { costText($0, currency: editing.currency) } ?? "no rate set"
+                let threads = span.threads ?? 1
                 details(title: span.project, lines: [
-                    rangeText(item),
+                    "\(timeText(item.start))–\(timeText(item.end))",
                     [span.client, agents ? "Agent time" : "Your time"].compactMap { $0 }.joined(separator: " · "),
-                    "\(duration(span.billedMillis / 1000)) billed"
-                        + (span.amount.map { " · \(costText($0, currency: editing.currency))" } ?? " · no rate set"),
-                    agents ? "\(span.threads ?? 1) \(span.threads == 1 ? "thread" : "threads") · parallel threads each bill their running time"
-                        : "Overlaps with other projects bill each project; overlaps within this project count once",
+                    "Billed: \(duration(billed)) · \(money)",
+                    agents
+                        ? (threads == 1
+                           ? "The agent was working \(duration(billed)) of these \(duration(window)). Waiting time between runs isn't billed."
+                           : "\(threads) threads were working \(duration(billed)) in total during these \(duration(window)). "
+                             + "Each thread bills only the time it was running, so threads running at once each count. "
+                             + "Waiting time isn't billed.")
+                        : billed + 60 <= window
+                            ? "You worked \(duration(billed)) on it during these \(duration(window)). Breaks under 10 minutes join the block but aren't billed."
+                            : "Time on other projects at the same moment bills each project; overlaps within this project count once.",
                     span.agentMode == "usage" ? "Billed by usage: see Overview for the API-credit amount" : "",
                     "Set rates on the client or project.",
                 ].filter { !$0.isEmpty })
@@ -720,6 +784,10 @@ struct DayCalendar: View {
 
     private func appearance(_ item: Item) -> Appearance {
         switch item.kind {
+        case let .block(row) where row.timeSource == .phone:
+            let tint = ProjectColor.color(for: row.project)
+            return Appearance(title: [row.project, "phone"].compactMap { $0 }.joined(separator: " · "), subtitle: "From your phone",
+                              tint: tint, fill: Theme.block, dashed: false)
         case let .block(row) where row.timeSource == .manual:
             let tint = ProjectColor.color(for: row.project)
             return Appearance(title: row.project ?? "Logged time",
@@ -745,22 +813,25 @@ struct DayCalendar: View {
                               tint: tint, fill: Theme.block, dashed: false)
         case let .session(rows):
             let apps = SessionEditor.apps(rows)
+            let lead = TimelineGrouping.lead(rows)
+            let leadRows = rows.filter { TimelineGrouping.lead(of: $0) == lead }
+            let leadApps = SessionEditor.apps(leadRows)
             // The count leads, so it survives truncation in a narrow column.
-            let title = apps.count > 1 ? "\(apps.count) apps · \(apps[0].name)" : apps.first?.name ?? "Activity"
-            let first = rows[0]
-            if first.ignored {
+            let title = apps.count > 1 ? "\(apps.count) apps · \(leadApps.first?.name ?? apps[0].name)" : apps.first?.name ?? "Activity"
+            switch lead {
+            case .ignored:
                 return Appearance(title: title, subtitle: "Ignored", tint: .secondary.opacity(0.4),
                                   fill: Theme.block.opacity(0.5), dashed: false)
-            }
-            guard let project = first.project else {
-                return Appearance(title: [first.client, title].compactMap { $0 }.joined(separator: " · "),
+            case let .review(client):
+                return Appearance(title: [client, title].compactMap { $0 }.joined(separator: " · "),
                                   subtitle: "Needs a project", tint: .secondary.opacity(0.5),
                                   fill: Theme.card, dashed: true)
+            case let .project(project):
+                let tint = ProjectColor.color(for: project)
+                let worked = leadRows.reduce(0.0) { $0 + $1.seconds }
+                let tools = apps.count == 1 ? apps[0].name : "\(apps.count) apps"
+                return Appearance(title: project, subtitle: "\(duration(worked)) · \(tools)", tint: tint, fill: Theme.block, dashed: false)
             }
-            let tint = ProjectColor.color(for: project)
-            let worked = apps.reduce(0.0) { $0 + $1.seconds }
-            let tools = apps.count == 1 ? apps[0].name : "\(apps.count) apps"
-            return Appearance(title: project, subtitle: "\(duration(worked)) · \(tools)", tint: tint, fill: Theme.block, dashed: false)
         case let .billing(span, _):
             let tint = ProjectColor.color(for: span.project)
             let money: String? = if case let .timeline(editing) = scope {
@@ -812,6 +883,20 @@ struct DayCalendar: View {
     private func duration(_ seconds: Double) -> String {
         if seconds < 60 { return "\(Int(seconds.rounded(.down))) s" }
         return hoursText(String(seconds / 3600))
+    }
+}
+
+/// Diagonal stripes, for time inside a block when you were away or idle.
+private struct Hatching: Shape {
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        var x = rect.minX - rect.height
+        while x < rect.maxX {
+            path.move(to: CGPoint(x: x, y: rect.maxY))
+            path.addLine(to: CGPoint(x: x + rect.height, y: rect.minY))
+            x += 7
+        }
+        return path
     }
 }
 
@@ -905,7 +990,7 @@ private struct BlockEditor: View {
     }
 }
 
-/// Popover for a stretch of back-to-back activity: shows the apps in it and assigns them all at once.
+/// Side panel for a stretch of work: what it was spent on, the apps and windows in it, and one project for all of it.
 private struct SessionEditor: View {
     let rows: [FocusRow]
     let projects: [Project]
@@ -921,7 +1006,7 @@ private struct SessionEditor: View {
         self.range = range
         self.saving = saving
         self.save = save
-        _project = State(initialValue: rows.first?.project ?? "")
+        _project = State(initialValue: TimelineGrouping.lead(rows).project ?? "")
     }
 
     /// 0:24:46, as a timer shows it.
@@ -934,47 +1019,82 @@ private struct SessionEditor: View {
     static func apps(_ rows: [FocusRow]) -> [(name: String, seconds: Double)] {
         Dictionary(grouping: rows, by: \.appName)
             .map { (name: $0.key, seconds: $0.value.reduce(0.0) { $0 + $1.seconds }) }
-            .sorted { $0.seconds > $1.seconds }
+            .sorted { ($0.seconds, $1.name) > ($1.seconds, $0.name) }
+    }
+
+    /// Windows and pages in the stretch, longest first.
+    static func windows(_ rows: [FocusRow]) -> [(name: String, seconds: Double)] {
+        Dictionary(grouping: rows.filter { !($0.mainTitle ?? "").isEmpty }, by: { "\($0.appName) · \($0.mainTitle ?? "")" })
+            .map { (name: $0.key, seconds: $0.value.reduce(0.0) { $0 + $1.seconds }) }
+            .sorted { ($0.seconds, $1.name) > ($1.seconds, $0.name) }
+    }
+
+    /// What saving changes: the stretch's own time and time without a project. Time on other projects
+    /// and ignored time folded into the stretch keep theirs.
+    static func editable(_ rows: [FocusRow]) -> [FocusRow] {
+        let lead = TimelineGrouping.lead(rows)
+        return rows.filter { $0.timeSource == .automatic }.filter {
+            let own = TimelineGrouping.lead(of: $0)
+            if own == lead { return true }
+            if case .review = own { return true }
+            return false
+        }
+    }
+
+    private func name(_ lead: TimelineGrouping.Lead) -> String {
+        switch lead {
+        case let .project(project): project
+        case let .review(client): client.map { "No project (\($0))" } ?? "No project"
+        case .ignored: "Ignored"
+        }
+    }
+
+    private func row(_ title: String, _ seconds: Double, share: Double? = nil, emphasised: Bool = false) -> some View {
+        HStack(spacing: 10) {
+            Text(Self.clock(seconds)).monospacedDigit().foregroundStyle(.secondary)
+            Text(title).fontWeight(emphasised ? .semibold : .regular).lineLimit(1).truncationMode(.middle)
+            Spacer()
+            if let share { Text("\(Int((share * 100).rounded())) %").monospacedDigit().foregroundStyle(.secondary) }
+        }
+        .font(.callout)
     }
 
     var body: some View {
+        let lead = TimelineGrouping.lead(rows)
+        let shares = TimelineGrouping.shares(rows)
+        let worked = rows.reduce(0.0) { $0 + $1.seconds }
+        let span = ((rows.map(\.endedAt).max() ?? 0) - (rows.map(\.startedAt).min() ?? 0)) / 1000
         let apps = Self.apps(rows)
+        let windows = Self.windows(rows).prefix(6)
+        let editable = Self.editable(rows)
+        let unassigned = editable.filter { if case .review = TimelineGrouping.lead(of: $0) { return true }; return false }
         VStack(alignment: .leading, spacing: 12) {
-            let worked = apps.reduce(0.0) { $0 + $1.seconds }
-            let span = ((rows.map(\.endedAt).max() ?? 0) - rows[0].startedAt) / 1000
             VStack(alignment: .leading, spacing: 3) {
-                Text(rows[0].project ?? (apps.count == 1 ? apps[0].name : "\(apps.count) apps")).font(.headline)
+                Text(lead.project ?? (apps.count == 1 ? apps[0].name : "\(apps.count) apps")).font(.headline)
                 Text(range).font(.callout).foregroundStyle(.secondary)
-                if let client = rows[0].client {
-                    Text(client).font(.callout).foregroundStyle(.secondary)
+                Text(span - worked >= 60 ? "\(Self.clock(worked)) active, the rest was away or idle"
+                     : "\(Self.clock(worked)) active")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+            if shares.count > 1 {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("Time in this block").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    ForEach(Array(shares.enumerated()), id: \.offset) { index, share in
+                        row(name(share.lead), share.millis / 1000, share: worked > 0 ? share.millis / 1000 / worked : nil,
+                            emphasised: index == 0)
+                    }
                 }
             }
             VStack(alignment: .leading, spacing: 5) {
                 Text("Apps used").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                 ForEach(apps, id: \.name) { app in
-                    HStack(spacing: 10) {
-                        Text(Self.clock(app.seconds)).monospacedDigit().foregroundStyle(.secondary)
-                        Text(app.name).fontWeight(.medium).lineLimit(1).truncationMode(.tail)
-                        Spacer()
-                        Text(worked > 0 ? "\(Int((app.seconds / worked * 100).rounded())) %" : "")
-                            .monospacedDigit().foregroundStyle(.secondary)
-                    }
-                    .font(.callout)
+                    row(app.name, app.seconds, share: worked > 0 ? app.seconds / worked : nil)
                 }
-                Divider().padding(.vertical, 2)
-                HStack {
-                    Text("Time on this project")
-                    Spacer()
-                    Text(Self.clock(worked)).monospacedDigit()
-                }
-                .font(.callout)
-                if span - worked >= 60 {
-                    HStack {
-                        Text("Active share of \(Self.clock(span))")
-                        Spacer()
-                        Text("\(Int((worked / span * 100).rounded())) %").monospacedDigit()
-                    }
-                    .font(.callout).foregroundStyle(.secondary)
+            }
+            if !windows.isEmpty {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("Windows").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    ForEach(Array(windows), id: \.name) { window in row(window.name, window.seconds) }
                 }
             }
             Picker("Project for this block", selection: $project) {
@@ -988,15 +1108,26 @@ private struct SessionEditor: View {
                     .tag(item.name)
                 }
             }
+            let unassignedTime = unassigned.reduce(0.0) { $0 + $1.seconds }
+            let notes = [
+                unassignedTime >= 1 && lead != .ignored ? "Saving also assigns the \(hoursText(String(unassignedTime / 3600))) without a project." : nil,
+                editable.count < rows.count ? "Other projects, ignored time and phone time keep theirs." : nil,
+            ].compactMap { $0 }
+            if !notes.isEmpty {
+                Text(notes.joined(separator: " ")).font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             HStack {
-                Button(rows[0].ignored ? "Restore entries" : "Ignore entries") {
-                    save([rows[0].ignored ? "--unassign" : "--ignore"])
+                Button(lead == .ignored ? "Restore entries" : "Ignore entries") {
+                    save([lead == .ignored ? "--unassign" : "--ignore"])
                 }
                 Spacer()
-                Button("Save") { save(project.isEmpty ? ["--unassign"] : ["--project=\(project)"]) }
+                Button("Save") {
+                    save(project.isEmpty ? ["--unassign"] : ["--project=\(project)"])
+                }
                     .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.defaultAction)
-                    .disabled(project == (rows[0].project ?? ""))
+                    .disabled(project == (lead.project ?? "") && (unassigned.isEmpty || project.isEmpty))
             }
             .disabled(saving)
         }
