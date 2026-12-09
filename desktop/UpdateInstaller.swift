@@ -272,19 +272,22 @@ enum UpdateInstaller {
 
     say "update: $new -> $target (version ${version:-any}, waiting for pid $pid)"
     # Only one swap at a time: a second copy (a double click on Restart to Update) leaves it to the first.
+    # The lock is a symlink whose target is the owner's pid, so taking it and naming the owner are one
+    # atomic step: there is never a lock without an owner.
     lock="$staging/swap.lock"
-    if ! mkdir "$lock" 2>/dev/null; then
-      owner=$(cat "$lock/pid" 2>/dev/null)
-      if [ -n "$owner" ] && kill -0 "$owner" 2>/dev/null; then
-        say "another swap (pid $owner) is already running, leaving it to that one"
+    if ! ln -s "$$" "$lock" 2>/dev/null; then
+      owner=$(readlink "$lock" 2>/dev/null)
+      if [ -z "$owner" ] || kill -0 "$owner" 2>/dev/null; then
+        say "another swap (pid ${owner:-unknown}) holds the lock, leaving it to that one"
         exit 0
       fi
-      say "taking over a stale lock from pid ${owner:-unknown}"
-      rm -rf "$lock"
-      mkdir "$lock" 2>/dev/null || { say "couldn't take the lock, not updating"; exit 1; }
+      say "taking over a stale lock from pid $owner"
+      # Swap in our own lock with a rename, then check it is still ours before going on.
+      ln -s "$$" "$lock.$$" 2>/dev/null && mv -f "$lock.$$" "$lock" 2>/dev/null
+      sleep 0.2
+      [ "$(readlink "$lock" 2>/dev/null)" = "$$" ] || { rm -f "$lock.$$"; say "lost the lock to another swap"; exit 0; }
     fi
-    echo "$$" >"$lock/pid"
-    trap 'rm -rf "$lock"' EXIT
+    trap '[ "$(readlink "$lock" 2>/dev/null)" = "$$" ] && rm -f "$lock"' EXIT
     waited=0
     while kill -0 "$pid" 2>/dev/null; do
       waited=$((waited + 1))

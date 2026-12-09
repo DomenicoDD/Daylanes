@@ -132,13 +132,12 @@ struct UpdateChecks {
         precondition(version(target) == "0.5.0")
         precondition(version(previous) == "0.4.10")
         precondition(leftovers().isEmpty, "leftovers after a double start: \(leftovers())")
-        precondition(!files.fileExists(atPath: staged.deletingLastPathComponent().appending(path: "swap.lock").path))
+        precondition((try? files.destinationOfSymbolicLink(atPath: staged.deletingLastPathComponent().appending(path: "swap.lock").path)) == nil)
 
         // 7. A stale lock from a swap that died doesn't block the next one.
         try reset()
         let stale = staged.deletingLastPathComponent().appending(path: "swap.lock")
-        try files.createDirectory(at: stale, withIntermediateDirectories: true)
-        try "99999999".write(to: stale.appending(path: "pid"), atomically: true, encoding: .utf8)
+        try files.createSymbolicLink(atPath: stale.path, withDestinationPath: "99999999")
         let code4 = try runSwap(script, ["1", staged.path, target.path, "0", "0.5.0", log.path])
         precondition(code4 == 0)
         precondition(version(target) == "0.5.0")
