@@ -606,7 +606,8 @@ struct DayCalendar: View {
                         inspector.show(id: item.id, title: style.title, AnyView(detail(item, editing: editing).environmentObject(recorder)))
                     }
                 } label: {
-                    blockLabel(style, size: size, selected: inspector.id == item.id)
+                    blockLabel(style, size: size, selected: inspector.id == item.id,
+                               activity: inspector.id == item.id ? activity(item) : nil)
                 }
                 .buttonStyle(.plain)
             } else {
@@ -620,7 +621,26 @@ struct DayCalendar: View {
         .accessibilityLabel("\(style.title), \(style.subtitle), \(timeText(item.start)) to \(timeText(item.end))")
     }
 
-    private func blockLabel(_ style: Appearance, size: CGFloat, selected: Bool) -> some View {
+    /// When a block of your time is selected, where in it you were active: spans as fractions of the block,
+    /// with pauses under a minute joined so the bands stay readable.
+    private func activity(_ item: Item) -> [(start: Double, end: Double)]? {
+        guard case let .session(rows) = item.kind, item.end > item.start else { return nil }
+        var spans: [(Double, Double)] = []
+        for row in rows.sorted(by: { $0.startedAt < $1.startedAt }) {
+            if let last = spans.last, row.startedAt - last.1 <= 60_000 {
+                spans[spans.count - 1].1 = max(last.1, row.endedAt)
+            } else {
+                spans.append((row.startedAt, row.endedAt))
+            }
+        }
+        let length = item.end - item.start
+        let result = spans.map { (start: ($0.0 - item.start) / length, end: ($0.1 - item.start) / length) }
+        // A block with no pauses needs no bands.
+        return result.count == 1 && result[0].start <= 0.01 && result[0].end >= 0.99 ? nil : result
+    }
+
+    private func blockLabel(_ style: Appearance, size: CGFloat, selected: Bool,
+                            activity: [(start: Double, end: Double)]? = nil) -> some View {
         VStack(alignment: .leading, spacing: 1) {
             HStack(spacing: 5) {
                 Circle().fill(style.tint).frame(width: 6, height: 6).accessibilityHidden(true)
@@ -637,7 +657,26 @@ struct DayCalendar: View {
         .padding(.trailing, 4)
         .padding(.vertical, size >= 20 ? 4 : 0)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(style.fill, in: RoundedRectangle(cornerRadius: Theme.blockRadius, style: .continuous))
+        .background {
+            if let activity {
+                // Solid bands where you were active, stripes where you were away or idle.
+                GeometryReader { geometry in
+                    ZStack(alignment: .topLeading) {
+                        style.tint.opacity(0.06)
+                        Hatching().stroke(style.tint.opacity(0.28), lineWidth: 1)
+                        ForEach(Array(activity.enumerated()), id: \.offset) { _, span in
+                            style.tint.opacity(0.32)
+                                .frame(height: max(2, (span.end - span.start) * geometry.size.height))
+                                .offset(y: span.start * geometry.size.height)
+                        }
+                    }
+                }
+                .clipShape(RoundedRectangle(cornerRadius: Theme.blockRadius, style: .continuous))
+                .accessibilityHidden(true)
+            } else {
+                RoundedRectangle(cornerRadius: Theme.blockRadius, style: .continuous).fill(style.fill)
+            }
+        }
         .overlay {
             if style.dashed {
                 RoundedRectangle(cornerRadius: Theme.blockRadius, style: .continuous)
@@ -840,6 +879,20 @@ struct DayCalendar: View {
     private func duration(_ seconds: Double) -> String {
         if seconds < 60 { return "\(Int(seconds.rounded(.down))) s" }
         return hoursText(String(seconds / 3600))
+    }
+}
+
+/// Diagonal stripes, for time inside a block when you were away or idle.
+private struct Hatching: Shape {
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        var x = rect.minX - rect.height
+        while x < rect.maxX {
+            path.move(to: CGPoint(x: x, y: rect.maxY))
+            path.addLine(to: CGPoint(x: x + rect.height, y: rect.minY))
+            x += 7
+        }
+        return path
     }
 }
 
