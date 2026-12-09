@@ -247,38 +247,70 @@ struct SheetTextField: View {
 }
 
 /// A day in the shared field box, written out ("Wed 9 Dec 2026") so it reads the same in every locale.
-/// Clicking it opens a calendar.
+/// The arrows step a day at a time; clicking the date opens a calendar.
 struct SheetDayField: View {
     let label: String
     @Binding var selection: Date
     @State private var open = false
 
     var body: some View {
-        Button { open = true } label: {
-            HStack(spacing: 8) {
-                Image(systemName: "calendar").foregroundStyle(SheetTheme.muted)
-                Text(selection.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated).year()))
-                    .foregroundStyle(Theme.text)
-                Spacer(minLength: 6)
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(SheetTheme.muted)
+        HStack(spacing: 4) {
+            step(-1, "chevron.left", "Previous day")
+            Button { open = true } label: {
+                HStack(spacing: 7) {
+                    Image(systemName: "calendar").foregroundStyle(SheetTheme.muted)
+                    Text(selection.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated).year()))
+                        .foregroundStyle(Theme.text)
+                        .lineLimit(1)
+                }
+                .frame(maxWidth: .infinity, minHeight: 30)
+                .contentShape(Rectangle())
             }
-            .font(.system(size: 14))
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .modifier(FieldBox(focused: open))
-            .contentShape(Rectangle())
+            .buttonStyle(.plain)
+            .accessibilityLabel(label)
+            .accessibilityValue(selection.formatted(date: .complete, time: .omitted))
+            .popover(isPresented: $open, arrowEdge: .bottom) { calendar }
+            step(1, "chevron.right", "Next day")
+        }
+        .font(.system(size: 14))
+        .modifier(FieldBox(focused: open))
+    }
+
+    private func step(_ days: Int, _ icon: String, _ help: String) -> some View {
+        Button {
+            if let moved = Calendar.current.date(byAdding: .day, value: days, to: selection) { selection = moved }
+        } label: {
+            Image(systemName: icon)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(SheetTheme.muted)
+                .frame(width: 22, height: 30)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(label)
-        .accessibilityValue(selection.formatted(date: .complete, time: .omitted))
-        .popover(isPresented: $open, arrowEdge: .bottom) {
-            DatePicker(label, selection: $selection, displayedComponents: .date)
+        .help(help)
+        .accessibilityLabel(help)
+    }
+
+    private var calendar: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            DatePicker(label, selection: Binding(get: { selection }, set: { selection = $0; open = false }),
+                       displayedComponents: .date)
                 .labelsHidden()
                 .datePickerStyle(.graphical)
-                .padding(10)
-                .onChange(of: selection) { _, _ in open = false }
+                .focusEffectDisabled()
+            HStack(spacing: 6) {
+                SheetChip(title: "Today", outlined: true) { pick(0) }
+                SheetChip(title: "Yesterday", outlined: true) { pick(-1) }
+            }
         }
+        .padding(14)
+        .background(SheetTheme.body)
+    }
+
+    /// A day relative to today, keeping the time of day (the binding's owner decides what to keep).
+    private func pick(_ offset: Int) {
+        if let day = Calendar.current.date(byAdding: .day, value: offset, to: Date()) { selection = day }
+        open = false
     }
 }
 
