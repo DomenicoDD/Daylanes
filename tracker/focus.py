@@ -347,6 +347,22 @@ def timeline_blocks(conn, since, until):
             "slack_workspace_id": None, "slack_workspace": None, "chrome_profile_id": None,
             "main_title": None, "main_address": None, "time_source": "toggl",
         })
+    for row in conn.execute(
+        "SELECT entries.id, entries.project, projects.client, entries.task, entries.label, "
+        "max(entries.at, ?) AS started_at, min(entries.at + entries.millis, ?) AS ended_at FROM entries "
+        "LEFT JOIN projects ON projects.name = entries.project "
+        "WHERE entries.kind = 'human' AND entries.provider IS NULL AND entries.millis > 0 "
+        "AND entries.at + entries.millis > ? AND entries.at < ?",
+        (since, until, since, until),
+    ):
+        blocks.append({
+            "id": row["id"], "app_id": None, "app_name": "Logged time",
+            "started_at": row["started_at"], "ended_at": row["ended_at"], "closed": True,
+            "project": row["project"], "ignored": False, "keyword": None, "tag": row["label"],
+            "client": row["client"], "github_repo": None, "github_pr": None,
+            "slack_workspace_id": None, "slack_workspace": None, "chrome_profile_id": None,
+            "main_title": row["task"], "main_address": None, "time_source": "manual",
+        })
     blocks.sort(key=lambda block: (-block["started_at"], block["id"]))
     return blocks
 

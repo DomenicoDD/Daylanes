@@ -109,6 +109,24 @@ class SettingsTests(unittest.TestCase):
                                  [("Website", expected, "toggl")])
         self.assertNotIn(b"sample-token", self.path.read_bytes())
 
+    def test_activity_timeline_places_logged_time_at_its_start(self):
+        with store.database(self.path) as conn:
+            store.set_setting(conn, "timezone", "Europe/Rome")
+            store.create_project(conn, "Website", "Acme", "billable", None)
+            starts = store.parse_at("2026-11-16T23:30:00+01:00")
+            store.add_entry(conn, {"id": "time:1", "kind": "human", "at": starts, "millis": 3_600_000,
+                                   "project": "Website", "label": "reviewing", "task": "WEB-42"})
+            store.add_entry(conn, {"id": "time:2", "kind": "human", "at": starts, "millis": 0, "project": "Website"})
+
+            first = focus.timeline(conn, "2026-11-16")
+            second = focus.timeline(conn, "2026-11-17")
+            [late] = first["blocks"]
+            self.assertEqual((late["id"], late["time_source"], late["project"], late["client"], late["tag"],
+                              late["main_title"], late["started_at"], late["ended_at"]),
+                             ("time:1", "manual", "Website", "Acme", "reviewing", "WEB-42", starts, first["day_end"]))
+            [early] = second["blocks"]
+            self.assertEqual((early["started_at"], early["ended_at"]), (second["day_start"], starts + 3_600_000))
+
     def test_activity_timeline_mixes_sources_and_splits_imports_at_local_midnight(self):
         with store.database(self.path) as conn:
             store.set_setting(conn, "timezone", "Europe/Rome")

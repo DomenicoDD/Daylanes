@@ -1519,13 +1519,18 @@ struct Dashboard: View {
             }
         case let .entry(project, expense):
             EntryEditor(project: project, isExpense: expense, currency: model.snapshot?.currency ?? "EUR") {
-                amount, description, task, reimbursable in
+                amount, description, task, reimbursable, start in
                 sheet = nil
                 Task {
                     await model.perform("Saving entry…") {
                         var args = expense ? ["expense", project.name, description, "--amount", amount]
                             : ["time", project.name, "--minutes", amount, "--activity", description]
                         if !task.isEmpty { args += ["--task", task] }
+                        if let start {
+                            let format = ISO8601DateFormatter()
+                            format.timeZone = .current
+                            args += ["--at", format.string(from: start)]
+                        }
                         if expense && reimbursable { args += ["--reimburse"] }
                         _ = try await Ledger.run(args)
                         try await model.update()

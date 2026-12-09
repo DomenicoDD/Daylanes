@@ -542,6 +542,16 @@ enum Focus {
                      + "FROM toggl_time WHERE ended_at > ? AND started_at < ?", [start, end, start, end])
     }
 
+    /// Time you logged by hand, as intervals from its start for its duration.
+    static func manualIntervals(_ db: Database, start: Int, end: Int) throws -> [Row] {
+        try db.query("SELECT entries.id, entries.project, projects.client, entries.task, entries.label, "
+                     + "max(entries.at, ?) AS started_at, min(entries.at + entries.millis, ?) AS ended_at FROM entries "
+                     + "LEFT JOIN projects ON projects.name = entries.project "
+                     + "WHERE entries.kind = 'human' AND entries.provider IS NULL AND entries.millis > 0 "
+                     + "AND entries.at + entries.millis > ? AND entries.at < ?",
+                     [start, end, start, end])
+    }
+
     static func timelineBlocks(_ db: Database, since: Int, until: Int) throws -> [JSON] {
         let rows = try db.query(
             "SELECT id, app_id, app_name, max(started_at, ?) AS started_at, "
@@ -572,6 +582,22 @@ enum Focus {
                                  ("ignored", .bool(false)), ("keyword", .null), ("tag", .null), ("github_repo", .null),
                                  ("github_pr", .null), ("slack_workspace_id", .null), ("slack_workspace", .null),
                                  ("chrome_profile_id", .null), ("main_title", .null), ("main_address", .null), ("time_source", .string("toggl"))] {
+                block.set(key, value)
+            }
+            blocks.append(block)
+        }
+        for interval in try manualIntervals(db, start: since, end: until) {
+            var block: JSON = .object([("id", .optional(interval["id"].string)), ("app_id", .null),
+                                       ("app_name", .string("Logged time")),
+                                       ("started_at", .optional(interval["started_at"].int)),
+                                       ("ended_at", .optional(interval["ended_at"].int)), ("closed", .bool(true)),
+                                       ("project", .optional(interval["project"].string)), ("ignored", .bool(false)),
+                                       ("keyword", .null), ("tag", .optional(interval["label"].string)),
+                                       ("client", .optional(interval["client"].string))])
+            for (key, value) in [("github_repo", JSON.null), ("github_pr", .null), ("slack_workspace_id", .null),
+                                 ("slack_workspace", .null), ("chrome_profile_id", .null),
+                                 ("main_title", .optional(interval["task"].string)), ("main_address", .null),
+                                 ("time_source", .string("manual"))] {
                 block.set(key, value)
             }
             blocks.append(block)
