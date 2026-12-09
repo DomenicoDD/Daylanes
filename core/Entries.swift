@@ -412,7 +412,10 @@ enum EntryStore {
                 return (path, trimmed + "/", project)
             }
         var entries: [Entry] = []
-        for row in try db.query("SELECT * FROM entries WHERE at >= ? AND at < ?", [since, until]) {
+        // Prompts a little outside the range too, so a stretch of phone time that crosses the edge comes out
+        // the same whatever range is asked for; it is clipped to the range below.
+        for row in try db.query("SELECT * FROM entries WHERE (at >= ? AND at < ?) OR (kind = 'prompt' AND at >= ? AND at < ?)",
+                                [since, until, since - phoneMargin, until + phoneMargin]) {
             entries.append(record(row))
         }
         let approved = try db.query(
@@ -489,17 +492,20 @@ enum EntryStore {
         let prompts = entries.filter { $0.kind == "prompt" }
         if prompts.isEmpty { return entries }
         entries.removeAll { $0.kind == "prompt" }
-        // A prompt takes its thread's project when the thread was assigned as a whole.
+        // A thread assigned to a project by hand takes its prompts with it, ahead of folder and repository rules.
         var threadProjects: [String: String] = [:]
-        for entry in entries where entry.source == .record && entry.provider.nonEmpty != nil {
-            if let project = entry.project.nonEmpty, let session = entry.session.nonEmpty {
-                threadProjects["\(entry.provider ?? ""):\(session)"] = threadProjects["\(entry.provider ?? ""):\(session)"] ?? project
-            }
+        for row in try db.query("SELECT provider, session, project, count(*) AS uses FROM entries "
+                                + "WHERE kind != 'prompt' AND provider IS NOT NULL AND session IS NOT NULL AND project IS NOT NULL "
+                                + "AND session IN (SELECT session FROM entries WHERE kind = 'prompt' AND at >= ? AND at < ?) "
+                                + "GROUP BY provider, session, project ORDER BY uses DESC, project",
+                                [since - phoneMargin, until + phoneMargin]) {
+            let key = "\(row["provider"].string ?? ""):\(row["session"].string ?? "")"
+            if threadProjects[key] == nil, let project = row["project"].string, !project.isEmpty { threadProjects[key] = project }
         }
         var located: [(at: Int, project: String)] = []
         for prompt in prompts {
             let thread = prompt.session.nonEmpty.flatMap { threadProjects["\(prompt.provider ?? ""):\($0)"] }
-            if let project = prompt.project.nonEmpty ?? thread { located.append((prompt.at, project)) }
+            if let project = thread ?? prompt.project.nonEmpty { located.append((prompt.at, project)) }
         }
         let busy = try db.query("SELECT started_at, ended_at FROM focus_blocks WHERE ended_at > ? AND started_at < ?",
                                 [since - phoneLead, until + phoneTail])
@@ -525,6 +531,8 @@ enum EntryStore {
     static let phoneGap = 10 * 60 * 1000
     static let phoneMinimum = 30 * 1000
     static let macIdle = 2 * 60 * 1000
+    /// How far outside the asked range prompts are read, so stretches crossing its edges are whole.
+    static let phoneMargin = 12 * 60 * 60 * 1000
 
     /// Time spent prompting agents away from this Mac: per project, prompts less than `phoneGap` apart make one
     /// stretch from `phoneLead` before the first to `phoneTail` after the last. Time the Mac was in use is left out,

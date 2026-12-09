@@ -616,7 +616,11 @@ def toggl_intervals(conn, start, end):
 def entries_for(conn, start, end):
     projects = {row["name"]: dict(row) for row in conn.execute("SELECT * FROM projects")}
     folders = conn.execute("SELECT * FROM folders ORDER BY length(path) DESC, path").fetchall()
-    records = (dict(row) for row in conn.execute("SELECT * FROM entries WHERE at >= ? AND at < ?", (start, end)))
+    # Prompts a little outside the range too, so a stretch of phone time that crosses the edge comes out
+    # the same whatever range is asked for; it is clipped to the range below.
+    records = (dict(row) for row in conn.execute(
+        "SELECT * FROM entries WHERE (at >= ? AND at < ?) OR (kind = 'prompt' AND at >= ? AND at < ?)",
+        (start, end, start - PHONE_MARGIN, end + PHONE_MARGIN)))
     routes = github.routes(conn)
     by_branch = github.links_by_branch(conn) if routes else {}
     worktrees = {}
@@ -677,16 +681,21 @@ def entries_for(conn, start, end):
         yield from resolved
         return
     resolved = [entry for entry in resolved if entry["kind"] != "prompt"]
-    # A prompt takes its thread's project when the thread was assigned as a whole.
+    # A thread assigned to a project by hand takes its prompts with it, ahead of folder and repository rules.
     thread_projects = {}
-    for entry in resolved:
-        if entry.get("time_source") is None and entry["provider"] and entry["project"] and entry["session"]:
-            thread_projects.setdefault(f"{entry['provider']}:{entry['session']}", entry["project"])
+    for row in conn.execute(
+            "SELECT provider, session, project, count(*) AS uses FROM entries "
+            "WHERE kind != 'prompt' AND provider IS NOT NULL AND session IS NOT NULL AND project IS NOT NULL "
+            "AND session IN (SELECT session FROM entries WHERE kind = 'prompt' AND at >= ? AND at < ?) "
+            "GROUP BY provider, session, project ORDER BY uses DESC, project",
+            (start - PHONE_MARGIN, end + PHONE_MARGIN)):
+        if row["project"]:
+            thread_projects.setdefault(f"{row['provider'] or ''}:{row['session'] or ''}", row["project"])
     located = []
     for prompt in prompts:
         thread = thread_projects.get(f"{prompt['provider'] or ''}:{prompt['session']}") if prompt["session"] else None
-        if prompt["project"] or thread:
-            located.append((prompt["at"], prompt["project"] or thread))
+        if thread or prompt["project"]:
+            located.append((prompt["at"], thread or prompt["project"]))
     busy = [(row["started_at"], row["ended_at"]) for row in conn.execute(
         "SELECT started_at, ended_at FROM focus_blocks WHERE ended_at > ? AND started_at < ?",
         (start - PHONE_LEAD, end + PHONE_TAIL))]
@@ -707,6 +716,7 @@ PHONE_TAIL = 2 * 60 * 1000  # reading the answer after the last one
 PHONE_GAP = 10 * 60 * 1000  # prompts this close together are one stretch of work
 PHONE_MINIMUM = 30 * 1000
 MAC_IDLE = 2 * 60 * 1000
+PHONE_MARGIN = 12 * 60 * 60 * 1000  # how far outside the range prompts are read
 
 
 def union(spans):
