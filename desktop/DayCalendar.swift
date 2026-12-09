@@ -743,7 +743,7 @@ struct DayCalendar: View {
         switch item.kind {
         case let .block(row) where row.timeSource == .phone:
             let tint = ProjectColor.color(for: row.project)
-            return Appearance(title: row.project ?? "From your phone", subtitle: "From your phone",
+            return Appearance(title: [row.project, "phone"].compactMap { $0 }.joined(separator: " · "), subtitle: "From your phone",
                               tint: tint, fill: Theme.block, dashed: false)
         case let .block(row) where row.timeSource == .manual:
             let tint = ProjectColor.color(for: row.project)
