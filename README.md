@@ -39,9 +39,6 @@
   </picture>
 </p>
 
-> [!TIP]
-> **Black Friday:** Daylanes is 50% off with the code `BLACKFRIDAY` until December 1. [Get it on daylanes.app](https://daylanes.app/download).
-
 ---
 
 ## Interface preview
