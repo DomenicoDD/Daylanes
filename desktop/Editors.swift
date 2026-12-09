@@ -302,6 +302,7 @@ struct EntryEditor: View {
     /// When the logged time started. Until you change it, it follows the duration so the block ends now.
     @State private var start = EntryEditor.endingNow(minutes: 0)
     @State private var startEdited = false
+    @State private var startText = EntryEditor.clock(EntryEditor.endingNow(minutes: 0))
 
     private static let durations: [(String, Int)] = [("15 min", 15), ("30 min", 30), ("1 h", 60), ("2 h", 120)]
     private static let activities: [(String, String)] = [("prompting", "Prompting"), ("reviewing", "Reviewing"), ("other", "Other")]
@@ -321,7 +322,7 @@ struct EntryEditor: View {
 
     private var canSave: Bool {
         guard let value = normalizedAmount(amount) else { return false }
-        return isExpense ? !description.trimmed.isEmpty : (Double(value) ?? 0) > 0
+        return isExpense ? !description.trimmed.isEmpty : (Double(value) ?? 0) > 0 && Self.parseClock(startText) != nil
     }
 
     private var minutes: Double { normalizedAmount(amount).flatMap(Double.init) ?? 0 }
@@ -340,30 +341,54 @@ struct EntryEditor: View {
         return "ends \(end.formatted(.dateTime.weekday(.abbreviated))) \(time)"
     }
 
-    /// The day part of `start`, keeping its time of day.
+    /// `start` on another day, at the same time of day.
     private var day: Binding<Date> {
         Binding(get: { start }, set: { value in
-            let calendar = Calendar.current
-            let time = calendar.dateComponents([.hour, .minute], from: start)
-            var parts = calendar.dateComponents([.year, .month, .day], from: value)
-            parts.hour = time.hour
-            parts.minute = time.minute
-            start = calendar.date(from: parts) ?? value
-            startEdited = true
+            let time = Calendar.current.dateComponents([.hour, .minute], from: start)
+            if let moved = Self.combine(value, hour: time.hour ?? 0, minute: time.minute ?? 0), moved != start {
+                start = moved
+                startEdited = true
+            }
         })
     }
 
-    /// The time-of-day part of `start`, keeping its day.
-    private var time: Binding<Date> {
-        Binding(get: { start }, set: { value in
-            let calendar = Calendar.current
-            let time = calendar.dateComponents([.hour, .minute], from: value)
-            var parts = calendar.dateComponents([.year, .month, .day], from: start)
-            parts.hour = time.hour
-            parts.minute = time.minute
-            start = calendar.date(from: parts) ?? value
-            startEdited = true
-        })
+    private static func combine(_ day: Date, hour: Int, minute: Int) -> Date? {
+        var parts = Calendar.current.dateComponents([.year, .month, .day], from: day)
+        parts.hour = hour
+        parts.minute = minute
+        return Calendar.current.date(from: parts)
+    }
+
+    static func clock(_ date: Date) -> String {
+        let parts = Calendar.current.dateComponents([.hour, .minute], from: date)
+        return String(format: "%02d:%02d", parts.hour ?? 0, parts.minute ?? 0)
+    }
+
+    /// A typed time of day: "9", "930", "09:30", "9.30", "9:30 pm".
+    static func parseClock(_ text: String) -> (hour: Int, minute: Int)? {
+        var value = text.trimmed.lowercased()
+        var shift = 0
+        for (suffix, add) in [("pm", 12), ("am", 0)] where value.hasSuffix(suffix) {
+            value = String(value.dropLast(suffix.count)).trimmed
+            shift = add
+        }
+        let digits = value.replacingOccurrences(of: ".", with: ":")
+        let parts = digits.split(separator: ":", omittingEmptySubsequences: false).map(String.init)
+        var hour: Int?, minute: Int?
+        if parts.count == 2 {
+            hour = Int(parts[0])
+            minute = parts[1].count == 2 ? Int(parts[1]) : nil
+        } else if parts.count == 1, parts[0].allSatisfy(\.isNumber), (1...4).contains(parts[0].count) {
+            let raw = parts[0]
+            hour = Int(raw.count <= 2 ? raw : String(raw.dropLast(2)))
+            minute = raw.count <= 2 ? 0 : Int(raw.suffix(2))
+        }
+        guard var h = hour, let m = minute, (0..<60).contains(m) else { return nil }
+        if text.lowercased().contains("m") {
+            guard (1...12).contains(h) else { return nil }
+            h = h % 12 + shift
+        }
+        return (0..<24).contains(h) ? (h, m) : nil
     }
 
     var body: some View {
@@ -386,10 +411,10 @@ struct EntryEditor: View {
             } else {
                 HStack(alignment: .top, spacing: 12) {
                     SheetField(label: "Date") {
-                        SheetDateField(label: "Date", selection: day, components: .date)
+                        SheetDayField(label: "Date", selection: day)
                     }
-                    SheetField(label: "Start", note: endNote) {
-                        SheetDateField(label: "Start time", selection: time, components: .hourAndMinute)
+                    SheetField(label: "Start", note: Self.parseClock(startText) == nil ? "use a time like 09:30" : endNote) {
+                        SheetTextField(placeholder: "09:30", text: $startText, numeric: true)
                     }
                     .frame(width: 170)
                 }
@@ -421,8 +446,17 @@ struct EntryEditor: View {
                             isOn: $reimbursable)
             }
         }
+        .onAppear { startText = Self.clock(start) }
         .onChange(of: amount) { _, _ in
-            if !startEdited { start = Self.endingNow(minutes: minutes) }
+            guard !startEdited else { return }
+            start = Self.endingNow(minutes: minutes)
+            startText = Self.clock(start)
+        }
+        .onChange(of: startText) { _, text in
+            guard let time = Self.parseClock(text), let moved = Self.combine(start, hour: time.hour, minute: time.minute),
+                  moved != start else { return }
+            start = moved
+            startEdited = true
         }
     }
 }

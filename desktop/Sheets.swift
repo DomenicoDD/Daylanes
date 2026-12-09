@@ -246,21 +246,39 @@ struct SheetTextField: View {
     }
 }
 
-/// A date or time in the shared field box, typed or stepped with the arrow keys.
-struct SheetDateField: View {
+/// A day in the shared field box, written out ("Wed 9 Dec 2026") so it reads the same in every locale.
+/// Clicking it opens a calendar.
+struct SheetDayField: View {
     let label: String
     @Binding var selection: Date
-    let components: DatePickerComponents
+    @State private var open = false
 
     var body: some View {
-        DatePicker(label, selection: $selection, displayedComponents: components)
-            .labelsHidden()
-            .datePickerStyle(.stepperField)
+        Button { open = true } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "calendar").foregroundStyle(SheetTheme.muted)
+                Text(selection.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated).year()))
+                    .foregroundStyle(Theme.text)
+                Spacer(minLength: 6)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(SheetTheme.muted)
+            }
             .font(.system(size: 14))
-            .monospacedDigit()
             .frame(maxWidth: .infinity, alignment: .leading)
-            .modifier(FieldBox(focused: false))
-            .accessibilityLabel(label)
+            .modifier(FieldBox(focused: open))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+        .accessibilityValue(selection.formatted(date: .complete, time: .omitted))
+        .popover(isPresented: $open, arrowEdge: .bottom) {
+            DatePicker(label, selection: $selection, displayedComponents: .date)
+                .labelsHidden()
+                .datePickerStyle(.graphical)
+                .padding(10)
+                .onChange(of: selection) { _, _ in open = false }
+        }
     }
 }
 
