@@ -33,8 +33,18 @@ Applications) then update themselves (`desktop/UpdateInstaller.swift`):
    signed by the **same Apple team** as the running copy with the same bundle ID, pass Gatekeeper
    (`spctl`, so it must be notarized), be exactly the feed's version and be newer than this one.
 3. The pill reads **Restart to Update**. One click starts a small helper script and quits Daylanes;
-   the script waits for the app to exit, moves the old app aside, moves the new one into its place,
-   deletes the old one and opens Daylanes again. If the move fails, the old app is put back.
+   the pill can't start a second swap while Daylanes is quitting, and the script holds a lock
+   (`swap.lock` in the update folder) so only one copy ever runs. It waits for the app to exit and then:
+   - checks the downloaded app is complete (Info.plist, executable, the expected version,
+     `codesign --verify --deep --strict`); if not, it stops without touching the installed app;
+   - copies it next to the installed app as a hidden `.Daylanes.app.incoming-<pid>` and checks that
+     copy the same way, so the swap itself never crosses volumes;
+   - renames the installed app to `.Daylanes.app.previous-<pid>` and the new copy to `Daylanes.app`;
+   - checks the app now in place, and only then moves the old one to
+     `~/Library/Caches/com.domenicodidonna.tracker/Updates/<version>/Previous.app` (kept until the
+     next download) and opens Daylanes. Any failure along the way puts the old app back and opens it.
+
+   Every step, with its exit status and any error, is appended to `~/Library/Logs/Daylanes/update.log`.
 
 Data, settings, the licence and the Keychain items live outside the app bundle, so they stay as they
 are. The bundle ID and signing team don't change, so macOS keeps the Accessibility permission.
