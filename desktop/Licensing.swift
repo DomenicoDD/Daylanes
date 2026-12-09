@@ -19,6 +19,7 @@ final class Licensing: ObservableObject {
     static let offlineGraceDays = 14
     static let fullPrice = 39
     static let trialPrice = 29
+    private static let verificationPendingMessage = "Polar could not verify your licence. Your saved key was kept. Daylanes will check again automatically."
     private static let inactiveKeyMessage = "Your licence key is no longer valid. If you think this is a mistake, contact support."
 
     struct State: Codable, Equatable {
@@ -178,7 +179,7 @@ final class Licensing: ObservableObject {
         busy = true
         defer { busy = false }
         do {
-            let reply = try await post(config.polarAPI.appending(path: "v1/customer-portal/license-keys/activate"), [
+            let reply = try await postPolar(config.polarAPI.appending(path: "v1/customer-portal/license-keys/activate"), [
                 "key": key,
                 "organization_id": organization,
                 "label": Host.current().localizedName ?? "Mac",
@@ -200,28 +201,41 @@ final class Licensing: ObservableObject {
         } catch let error as LicenseError where error.status == 403
             && error.errorDescription?.localizedCaseInsensitiveContains("license key is no longer active") == true {
             message = Self.inactiveKeyMessage
-        } catch let error as LicenseError where error.status == 404 {
+        } catch let error as LicenseError where PolarLicenseAPI.missingResource(
+            status: error.status, code: error.code, detail: error.errorDescription
+        ) {
             message = "Polar doesn't know this key. Check that you pasted all of it."
         } catch {
             message = error.localizedDescription
         }
     }
 
-    /// Checks the key with Polar. A revoked or refunded key comes back as 404 and is removed. Without
-    /// a connection nothing is removed; after `offlineGraceDays` the status becomes `.checkOverdue`.
+    /// Clear a saved key only for a licence-specific inactive response, never a generic 404.
     func validate() async {
         guard let state, let key = state.key, let organization = config.organizationID else { return }
+        let activation = state.activationID
         var body: [String: Any] = ["key": key, "organization_id": organization]
-        if let activation = state.activationID { body["activation_id"] = activation }
+        if let activation { body["activation_id"] = activation }
         do {
-            let reply = try await post(config.polarAPI.appending(path: "v1/customer-portal/license-keys/validate"), body)
-            apply(reply)
-        } catch let error as LicenseError where error.status == 404 {
-            clearKey()
-            message = Self.inactiveKeyMessage
+            let reply = try await postPolar(config.polarAPI.appending(path: "v1/customer-portal/license-keys/validate"), body)
+            guard self.state?.key == key, self.state?.activationID == activation else { return }
+            if PolarLicenseAPI.confirmsInactive(status: reply["status"] as? String) {
+                clearKey()
+                message = Self.inactiveKeyMessage
+            } else if reply["status"] as? String == "granted" {
+                apply(reply)
+                if message == Self.verificationPendingMessage { message = nil }
+            } else {
+                message = Self.verificationPendingMessage
+            }
         } catch {
-            if status == .checkOverdue {
-                message = "Daylanes couldn't check your licence for \(Self.offlineGraceDays) days. Connect to the internet and choose Check Again."
+            guard self.state?.key == key, self.state?.activationID == activation else { return }
+            if let error = error as? LicenseError,
+               PolarLicenseAPI.rejectsStoredKey(status: error.status, code: error.code, detail: error.errorDescription) {
+                clearKey()
+                message = Self.inactiveKeyMessage
+            } else if error is LicenseError || status == .checkOverdue {
+                message = Self.verificationPendingMessage
             }
         }
     }
@@ -243,11 +257,13 @@ final class Licensing: ObservableObject {
         guard let state, let key = state.key, let organization = config.organizationID,
               let activation = state.activationID else { return true }
         do {
-            _ = try await post(config.polarAPI.appending(path: "v1/customer-portal/license-keys/deactivate"), [
+            _ = try await postPolar(config.polarAPI.appending(path: "v1/customer-portal/license-keys/deactivate"), [
                 "key": key, "organization_id": organization, "activation_id": activation,
             ])
-        } catch let error as LicenseError where error.status == 404 {
-            // Already gone on Polar's side.
+        } catch let error as LicenseError where PolarLicenseAPI.missingResource(
+            status: error.status, code: error.code, detail: error.errorDescription
+        ) {
+            // Polar's licence endpoint confirms the key or this activation is already gone.
         } catch let error as LicenseError where error.status == 429 {
             let retry = error.retryAfter.map { "Try again in \($0) seconds." } ?? "Try again shortly."
             message = "Polar is temporarily limiting licence requests. \(retry)"
@@ -306,18 +322,36 @@ final class Licensing: ObservableObject {
         let errorDescription: String?
         let status: Int?
         let retryAfter: Int?
+        let code: String?
+        let responseVersion: String?
 
-        init(_ message: String, status: Int? = nil, retryAfter: Int? = nil) {
+        init(_ message: String, status: Int? = nil, retryAfter: Int? = nil, code: String? = nil,
+             responseVersion: String? = nil) {
             errorDescription = message
             self.status = status
             self.retryAfter = retryAfter
+            self.code = code
+            self.responseVersion = responseVersion
         }
     }
 
-    private func post(_ url: URL, _ body: [String: Any]) async throws -> [String: Any] {
+    private func postPolar(_ url: URL, _ body: [String: Any]) async throws -> [String: Any] {
+        do {
+            return try await post(url, body, polarVersion: PolarLicenseAPI.version)
+        } catch let error as LicenseError where PolarLicenseAPI.isVersionMissing(
+            status: error.status, code: error.code, detail: error.errorDescription, responseVersion: error.responseVersion
+        ) {
+            // A retired pin is rejected before the request reaches the licence endpoint.
+            // Fall back once to the current contract so installed builds do not strand owners.
+            return try await post(url, body)
+        }
+    }
+
+    private func post(_ url: URL, _ body: [String: Any], polarVersion: String? = nil) async throws -> [String: Any] {
         var request = URLRequest(url: url, timeoutInterval: 20)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        if let polarVersion { request.setValue(polarVersion, forHTTPHeaderField: "Polar-Version") }
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
         let (data, response) = try await URLSession.shared.data(for: request)
         let http = response as? HTTPURLResponse
@@ -326,7 +360,8 @@ final class Licensing: ObservableObject {
         guard (200..<300).contains(status) else {
             let detail = (object["detail"] as? String) ?? (object["error"] as? String) ?? "HTTP \(status)"
             let retryAfter = http?.value(forHTTPHeaderField: "Retry-After").flatMap(Int.init)
-            throw LicenseError(detail, status: status, retryAfter: retryAfter)
+            throw LicenseError(detail, status: status, retryAfter: retryAfter, code: object["error"] as? String,
+                               responseVersion: http?.value(forHTTPHeaderField: "Polar-Version"))
         }
         return object
     }
