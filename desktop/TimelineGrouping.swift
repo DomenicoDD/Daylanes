@@ -87,12 +87,12 @@ enum TimelineGrouping {
         func close(_ a: Int, _ b: Int) -> Bool { start(result[b]) - end(result[a]) <= gap }
         while true {
             // Neighbours with the same lead become one stretch.
-            var index = 0
-            while index + 1 < result.count {
-                if close(index, index + 1), lead(result[index]) == lead(result[index + 1]) {
-                    result[index] += result.remove(at: index + 1)
+            var position = 0
+            while position + 1 < result.count {
+                if close(position, position + 1), lead(result[position]) == lead(result[position + 1]) {
+                    result[position] += result.remove(at: position + 1)
                 } else {
-                    index += 1
+                    position += 1
                 }
             }
             // The shortest detour joins its neighbours: both, when they share a lead and it is a short
