@@ -363,6 +363,17 @@ def timeline_blocks(conn, since, until):
             "slack_workspace_id": None, "slack_workspace": None, "chrome_profile_id": None,
             "main_title": row["task"], "main_address": None, "time_source": "manual",
         })
+    # Prompts sent to agents while the Mac was idle, as your time on the thread's project.
+    for entry in store.entries_for(conn, since, until):
+        if entry.get("time_source") == "phone":
+            blocks.append({
+                "id": entry["id"], "app_id": None, "app_name": entry["label"],
+                "started_at": entry["at"], "ended_at": entry["at"] + entry["millis"], "closed": True,
+                "project": entry["project"], "ignored": False, "keyword": None, "tag": None,
+                "client": entry["client"], "github_repo": None, "github_pr": None,
+                "slack_workspace_id": None, "slack_workspace": None, "chrome_profile_id": None,
+                "main_title": None, "main_address": None, "time_source": "phone",
+            })
     blocks.sort(key=lambda block: (-block["started_at"], block["id"]))
     return blocks
 

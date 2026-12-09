@@ -101,6 +101,12 @@ enum AgentLogs {
                         fields["label"] = .text("turn elapsed")
                         setTurn(key, .entry(fields))
                         if realTurn(key) { setTurn(key + ":old", .remove("codex:\(session):\(key):runtime")) }
+                        // Each turn starts with a message you sent, from this Mac or elsewhere.
+                        var prompt = Log.metadata("codex", session: session, folder: folder, branch: branch)
+                        prompt["id"] = .text(realTurn(key) ? "codex:turn:\(key):prompt" : "codex:\(session):\(key):prompt")
+                        prompt["kind"] = .text("prompt")
+                        prompt["at"] = .integer(Int64(start))
+                        setTurn(key + ":prompt", .entry(prompt))
                     }
                     turn = nil
                     turnStart = nil
@@ -278,11 +284,23 @@ enum AgentLogs {
         var advisorOrder: [String] = []
         var advisors: [String: [String: SQLValue]] = [:]
         var activity: [Activity] = []
+        var prompts: [ImportItem] = []
         for row in records {
             let kind = row["type"].stringValue
             guard let at = Values.parseAt(row["timestamp"]) else { continue }
             if kind == "user", !Log.truthy(row["isSidechain"]) {
-                activity.append(Activity(at: at, startsTurn: humanPrompt(row), context: nil))
+                let typed = humanPrompt(row)
+                activity.append(Activity(at: at, startsTurn: typed, context: nil))
+                if typed {
+                    // When you typed, from this Mac or elsewhere: prompts sent while the Mac is idle count as your time.
+                    let session = Log.text(row["sessionId"]) ?? fileID
+                    var fields = Log.metadata("claude", session: session, folder: Log.text(row["cwd"]),
+                                              branch: Log.text(row["gitBranch"]))
+                    fields["id"] = .text("claude:prompt:" + (Log.text(row["uuid"]) ?? "\(session):\(at)"))
+                    fields["kind"] = .text("prompt")
+                    fields["at"] = .integer(Int64(at))
+                    prompts.append(.entry(fields))
+                }
             } else if kind == "api-request", let id = Log.text(row["id"]) {
                 requestStarts[id] = at
             } else if kind == "assistant" || kind == "progress" {
@@ -390,6 +408,7 @@ enum AgentLogs {
             items.append(.entry(entry))
         }
         items += advisorOrder.compactMap { advisors[$0].map { ImportItem.entry($0) } }
+        items += prompts
         return items
     }
 

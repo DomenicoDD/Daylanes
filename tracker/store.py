@@ -649,6 +649,7 @@ def entries_for(conn, start, end):
         }
         for row in toggl_intervals(conn, start, end)
     )
+    resolved = []
     for entry in sorted((*records, *automatic, *toggl), key=lambda row: (row["at"], row["id"])):
         name = entry["project"]
         folder = entry["folder"]
@@ -670,4 +671,76 @@ def entries_for(conn, start, end):
         project = projects.get(name, {})
         entry["client"] = project.get("client")
         entry["project_kind"] = project.get("kind")
-        yield entry
+        resolved.append(entry)
+    prompts = [entry for entry in resolved if entry["kind"] == "prompt"]
+    if not prompts:
+        yield from resolved
+        return
+    resolved = [entry for entry in resolved if entry["kind"] != "prompt"]
+    # A prompt takes its thread's project when the thread was assigned as a whole.
+    thread_projects = {}
+    for entry in resolved:
+        if entry.get("time_source") is None and entry["provider"] and entry["project"] and entry["session"]:
+            thread_projects.setdefault(f"{entry['provider']}:{entry['session']}", entry["project"])
+    located = []
+    for prompt in prompts:
+        thread = thread_projects.get(f"{prompt['provider'] or ''}:{prompt['session']}") if prompt["session"] else None
+        if prompt["project"] or thread:
+            located.append((prompt["at"], prompt["project"] or thread))
+    busy = [(row["started_at"], row["ended_at"]) for row in conn.execute(
+        "SELECT started_at, ended_at FROM focus_blocks WHERE ended_at > ? AND started_at < ?",
+        (start - PHONE_LEAD, end + PHONE_TAIL))]
+    for span_start, span_end, name in phone_spans(located, busy, start, end):
+        project = projects.get(name, {})
+        resolved.append(dict.fromkeys(ENTRY_FIELDS) | {
+            "id": f"phone:{name}:{span_start}", "kind": "human", "at": span_start, "project": name,
+            "label": PHONE_LABEL, "millis": span_end - span_start, "input": 0, "cached": 0, "cache_write": 0,
+            "output": 0, "reimbursable": 0, "time_source": "phone",
+            "client": project.get("client"), "project_kind": project.get("kind"),
+        })
+    yield from sorted(resolved, key=lambda row: (row["at"], row["id"]))
+
+
+PHONE_LABEL = "Prompts from your phone"
+PHONE_LEAD = 2 * 60 * 1000  # reading the reply and typing before a prompt
+PHONE_TAIL = 2 * 60 * 1000  # reading the answer after the last one
+PHONE_GAP = 10 * 60 * 1000  # prompts this close together are one stretch of work
+PHONE_MINIMUM = 30 * 1000
+
+
+def union(spans):
+    merged = []
+    for span_start, span_end in sorted(spans):
+        if span_end <= span_start:
+            continue
+        if merged and span_start <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], span_end)
+        else:
+            merged.append([span_start, span_end])
+    return [tuple(span) for span in merged]
+
+
+def phone_spans(prompts, busy, start, end):
+    """Time spent prompting agents away from this Mac: per project, prompts less than PHONE_GAP apart make one
+    stretch from PHONE_LEAD before the first to PHONE_TAIL after the last. Time the Mac was in use is left out,
+    because the Mac already records it."""
+    by_project = {}
+    for at, name in sorted(prompts):
+        by_project.setdefault(name, []).append(at)
+    taken = union(busy)
+    result = []
+    for name, times in by_project.items():
+        stretches = []
+        for at in times:
+            if stretches and at - (stretches[-1][1] - PHONE_TAIL) <= PHONE_GAP:
+                stretches[-1][1] = at + PHONE_TAIL
+            else:
+                stretches.append([at - PHONE_LEAD, at + PHONE_TAIL])
+        for stretch_start, stretch_end in union(stretches):
+            pieces = [(max(stretch_start, start), min(stretch_end, end))]
+            for block_start, block_end in taken:
+                pieces = [part for piece in pieces for part in (
+                    ((piece[0], block_start), (block_end, piece[1])) if block_end > piece[0] and block_start < piece[1]
+                    else (piece,)) if part[1] > part[0]]
+            result += [(a, b, name) for a, b in pieces if b - a >= PHONE_MINIMUM]
+    return result

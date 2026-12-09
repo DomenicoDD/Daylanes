@@ -324,12 +324,15 @@ struct DayCalendar: View {
     }
 
     private func humanColumn(includeImports: Bool) -> Column {
-        let automatic = day.blocks.filter { $0.timeSource == .automatic }
+        // Time prompting agents from your phone sits in your lane too, grouped with the work around it.
+        let automatic = day.blocks.filter { $0.timeSource == .automatic || $0.timeSource == .phone }
+        let phone = day.blocks.filter { $0.timeSource == .phone }.reduce(0.0) { $0 + $1.seconds }
         let assigned = day.completedAppTime.filter { $0.project != nil }.reduce(0.0) { $0 + $1.seconds }
         let review = day.unassignedAppSeconds
         var summary = assigned == 0 && review == 0 ? (recorder.enabled ? "No completed app time" : "Snoozed")
             : review > 0 ? "\(duration(assigned)) assigned · \(duration(review)) to assign" : "\(duration(assigned)) assigned"
         // One block per stretch of work, so short app switches don't fill the lane with tiny chips.
+        if phone > 0 { summary += " · \(duration(phone)) from your phone" }
         var items = TimelineGrouping.groups(automatic).filter { previewSource == nil || !$0[0].ignored }.map { rows in
             Item(id: rows[0].id, start: rows[0].startedAt, end: rows.map(\.endedAt).max() ?? rows[0].endedAt,
                  lane: 0, kind: rows.count == 1 ? .block(rows[0]) : .session(rows))
@@ -680,6 +683,14 @@ struct DayCalendar: View {
                     inspector.close()
                     editing.classify(SessionEditor.editable(rows).filter(\.closed), arguments)
                 }
+            case let .block(row) where row.timeSource == .phone:
+                details(title: row.project ?? "From your phone", lines: [
+                    rangeText(item),
+                    "Prompts to agents from your phone",
+                    "Counted from when you messaged Claude Code or Codex while this Mac was idle: two minutes before "
+                        + "the first message to two minutes after the last, minus time on the Mac. Billed as your time.",
+                    row.client ?? "",
+                ].filter { !$0.isEmpty })
             case let .block(row) where row.timeSource == .manual:
                 details(title: row.project ?? "Logged time", lines: [
                     rangeText(item),
@@ -730,6 +741,10 @@ struct DayCalendar: View {
 
     private func appearance(_ item: Item) -> Appearance {
         switch item.kind {
+        case let .block(row) where row.timeSource == .phone:
+            let tint = ProjectColor.color(for: row.project)
+            return Appearance(title: row.project ?? "From your phone", subtitle: "From your phone",
+                              tint: tint, fill: Theme.block, dashed: false)
         case let .block(row) where row.timeSource == .manual:
             let tint = ProjectColor.color(for: row.project)
             return Appearance(title: row.project ?? "Logged time",
@@ -961,7 +976,7 @@ private struct SessionEditor: View {
     /// and ignored time folded into the stretch keep theirs.
     static func editable(_ rows: [FocusRow]) -> [FocusRow] {
         let lead = TimelineGrouping.lead(rows)
-        return rows.filter {
+        return rows.filter { $0.timeSource == .automatic }.filter {
             let own = TimelineGrouping.lead(of: $0)
             if own == lead { return true }
             if case .review = own { return true }
@@ -995,7 +1010,7 @@ private struct SessionEditor: View {
         let apps = Self.apps(rows)
         let windows = Self.windows(rows).prefix(6)
         let editable = Self.editable(rows)
-        let unassigned = rows.filter { if case .review = TimelineGrouping.lead(of: $0) { return true }; return false }
+        let unassigned = editable.filter { if case .review = TimelineGrouping.lead(of: $0) { return true }; return false }
         VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 3) {
                 Text(lead.project ?? (apps.count == 1 ? apps[0].name : "\(apps.count) apps")).font(.headline)
@@ -1039,7 +1054,7 @@ private struct SessionEditor: View {
             let unassignedTime = unassigned.reduce(0.0) { $0 + $1.seconds }
             let notes = [
                 unassignedTime >= 1 && lead != .ignored ? "Saving also assigns the \(hoursText(String(unassignedTime / 3600))) without a project." : nil,
-                editable.count < rows.count ? "Time on other projects and ignored time keep theirs." : nil,
+                editable.count < rows.count ? "Other projects, ignored time and phone time keep theirs." : nil,
             ].compactMap { $0 }
             if !notes.isEmpty {
                 Text(notes.joined(separator: " ")).font(.caption).foregroundStyle(.secondary)

@@ -197,6 +197,10 @@ def codex_entries(records, file_id):
                     )
                     if real_turn(key):
                         turns[f"{key}:old"] = dict(id=f"codex:{session}:{key}:runtime", remove=True)
+                    # Each turn starts with a message you sent, from this Mac or elsewhere.
+                    turns[f"{key}:prompt"] = dict(
+                        id=f"codex:turn:{key}:prompt" if real_turn(key) else f"codex:{session}:{key}:prompt",
+                        kind="prompt", at=start, **metadata("codex", session, folder, branch))
                 turn = None
                 turn_start = None
             elif event == "token_count":
@@ -301,13 +305,21 @@ def claude_entries(records, file_id):
     responses = {}
     advisors = {}
     activity = []  # (at, starts_turn, context) of the main conversation, for spans when no request timings exist
+    prompts = []
     for row in records:
         kind = row.get("type")
         at = parse_at(row.get("timestamp"))
         if at is None:
             continue
         if kind == "user" and not row.get("isSidechain"):
-            activity.append((at, human_prompt(row), None))
+            typed = human_prompt(row)
+            activity.append((at, typed, None))
+            if typed:
+                # When you typed, from this Mac or elsewhere: prompts sent while the Mac is idle count as your time.
+                session = string(row.get("sessionId")) or file_id
+                prompts.append(dict(
+                    id="claude:prompt:" + (string(row.get("uuid")) or f"{session}:{at}"), kind="prompt", at=at,
+                    **metadata("claude", session, string(row.get("cwd")), string(row.get("gitBranch")))))
         elif kind == "api-request" and string(row.get("id")):
             request_starts[row["id"]] = at
         elif kind in ("assistant", "progress"):
@@ -389,6 +401,7 @@ def claude_entries(records, file_id):
             )
         yield entry
     yield from advisors.values()
+    yield from prompts
 
 
 NO_DETAIL = dict(cache_write_1h=0, reasoning=0, web_searches=0, tier=None, recorded_usd=None,
@@ -606,7 +619,7 @@ def source_signature(source, path):
 
 # Raise when an importer change should apply to history that is already imported: the next sync
 # then reads every log again, once.
-IMPORTER_VERSION = 3
+IMPORTER_VERSION = 4
 
 
 class FileSource:

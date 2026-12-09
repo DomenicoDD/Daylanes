@@ -277,6 +277,8 @@ def seed_activity(con, home, zone, today, now):
                           "project": project, "model": model}
                 entries.append(dict(common, id=f"demo:{turn}:runtime", kind="runtime", at=millis(at),
                                     millis=minutes * 60_000, label="turn elapsed"))
+                # The message that started the turn: sent while the Mac is idle, it counts as phone time.
+                entries.append(dict(common, id=f"demo:{turn}:prompt", kind="prompt", at=millis(at)))
                 tokens_in = rng.randint(1_800, 9_000) * minutes // 4
                 cached = tokens_in * rng.randint(6, 14)
                 output = rng.randint(900, 3_500) * minutes // 4

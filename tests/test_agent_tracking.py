@@ -95,6 +95,31 @@ class AgentTrackingTests(unittest.TestCase):
         self.assertEqual(self.sync(rescan=True)["files_read"], 1)
         self.assertEqual(len(self.entries("runtime")), 3)
 
+    def test_prompts_sent_while_the_mac_is_idle_count_as_phone_time(self):
+        def typed(clock):
+            return dict(prompt(clock), cwd="/work/app", uuid=f"u-{clock}")
+        write_rows(self.claude / "app" / "s1.jsonl", [
+            typed("09:00:00"), reply("09:01:00", "a"), typed("09:05:00"), reply("09:06:00", "b"),
+            # Sent from the Mac: the Mac already records this time.
+            typed("10:00:00"), reply("10:01:00", "c"),
+            # A lone prompt much later is a stretch of its own.
+            typed("11:00:00"), tool_result("11:00:30"),
+        ])
+        with store.database(self.db) as conn:
+            store.create_project(conn, "App", "Acme", "billable", "/work/app")
+            conn.execute("INSERT INTO focus_blocks (id, app_id, app_name, started_at, ended_at, closed) "
+                         "VALUES ('mac', 'term', 'Terminal', ?, ?, 1)", (millis("09:55:00"), millis("10:05:00")))
+        self.sync()
+        self.assertEqual(len(self.entries("prompt")), 4)
+        with store.database(self.db) as conn:
+            phone = [entry for entry in store.entries_for(conn, millis("00:00:00"), millis("23:59:00"))
+                     if entry.get("time_source") == "phone"]
+            self.assertFalse(any(entry["kind"] == "prompt" for entry in store.entries_for(conn, 0, 2 ** 62)))
+        self.assertEqual([(entry["at"], entry["millis"], entry["project"], entry["kind"]) for entry in phone], [
+            (millis("08:58:00"), 9 * 60000, "App", "human"),
+            (millis("10:58:00"), 4 * 60000, "App", "human")])
+        self.assertEqual(phone[0]["label"], "Prompts from your phone")
+
     def test_claude_logs_are_read_from_every_config_folder(self):
         home = self.root / "home"
         with patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": f"{self.root}/one, {self.root}/two"}):
