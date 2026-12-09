@@ -53,6 +53,7 @@ struct UpdateChecks {
         let previous = root.appending(path: "Updates/0.5.0/Previous.app")
         let log = root.appending(path: "Logs/update.log")
         let script = root.appending(path: "swap.sh")
+        try files.createDirectory(at: root, withIntermediateDirectories: true)
         try UpdateInstaller.swapScript.write(to: script, atomically: true, encoding: .utf8)
 
         func version(_ app: URL) -> String? {
@@ -86,19 +87,22 @@ struct UpdateChecks {
         // 2. An incomplete download (the 0.5.1 failure): the installed app is never touched.
         try reset()
         try files.removeItem(at: staged.appending(path: "Contents/MacOS"))
-        precondition(try runSwap(script, ["1", staged.path, target.path, "0", "0.5.0", log.path]) == 1)
+        let code1 = try runSwap(script, ["1", staged.path, target.path, "0", "0.5.0", log.path])
+        precondition(code1 == 1)
         precondition(version(target) == "0.4.10")
         precondition(leftovers().isEmpty)
 
         // 3. The wrong version staged: the installed app is never touched.
         try reset()
-        precondition(try runSwap(script, ["1", staged.path, target.path, "0", "0.6.0", log.path]) == 1)
+        let code2 = try runSwap(script, ["1", staged.path, target.path, "0", "0.6.0", log.path])
+        precondition(code2 == 1)
         precondition(version(target) == "0.4.10")
 
         // 4. A staged app whose signature no longer matches its contents: rejected before the swap.
         try reset()
         try "tampered".write(to: staged.appending(path: "Contents/Resources/extra.txt"), atomically: true, encoding: .utf8)
-        precondition(try runSwap(script, ["1", staged.path, target.path, "0", "0.5.0", log.path]) == 1)
+        let code3 = try runSwap(script, ["1", staged.path, target.path, "0", "0.5.0", log.path])
+        precondition(code3 == 1)
         precondition(version(target) == "0.4.10")
         precondition(leftovers().isEmpty)
 
@@ -135,13 +139,15 @@ struct UpdateChecks {
         let stale = staged.deletingLastPathComponent().appending(path: "swap.lock")
         try files.createDirectory(at: stale, withIntermediateDirectories: true)
         try "99999999".write(to: stale.appending(path: "pid"), atomically: true, encoding: .utf8)
-        precondition(try runSwap(script, ["1", staged.path, target.path, "0", "0.5.0", log.path]) == 0)
+        let code4 = try runSwap(script, ["1", staged.path, target.path, "0", "0.5.0", log.path])
+        precondition(code4 == 0)
         precondition(version(target) == "0.5.0")
 
         // 8. Nothing installed yet: the new app is simply put in place.
         try reset()
         try files.removeItem(at: target)
-        precondition(try runSwap(script, ["1", staged.path, target.path, "0", "0.5.0", log.path]) == 0)
+        let code5 = try runSwap(script, ["1", staged.path, target.path, "0", "0.5.0", log.path])
+        precondition(code5 == 0)
         precondition(version(target) == "0.5.0")
     }
 
