@@ -21,7 +21,7 @@ struct DiaryPage: View {
     @State private var retroStats: [String: JSON] = [:]
     /// Days with an entry, per project, for the periods the retrospective scales list.
     @State private var entryDays: [String: Set<String>] = [:]
-    @State private var presence = AgentPresence.Status.never
+    @State private var presence = AgentPresence.Badge.never
     @State private var editingRetro: DiaryRetro?
     @State private var notice: String?
 
@@ -683,6 +683,14 @@ extension DiaryPage {
         case let .connected(connection):
             ("\(Self.agentName(connection)) connected", .green,
              "An agent session with the Diary tools is open now. It last checked in \(Self.ago(connection.seenAt)).")
+        case let .running(agent):
+            ("\(agent.title) writing…", .green, "Daylanes started \(agent.title) and it is writing the diary now.")
+        case let .failed(agent, message):
+            ("Last run failed", .amber, "Daylanes runs \(agent.title) for this diary, but its last run didn’t save. \(message)")
+        case let .scheduled(agent, lastRun):
+            ("\(agent.title) on schedule", .green,
+             "Daylanes runs \(agent.title) on its own after each workday ends. It connects only while it writes, "
+                + (lastRun.map { "and last wrote \(Self.ago($0))." } ?? "and hasn’t needed to write yet."))
         case let .away(worked, connection):
             ("Last run \(Self.ago(worked))", .neutral,
              "\(Self.agentName(connection)) is not connected right now. It last checked the Diary for work \(Self.ago(worked)). Retrospectives you ask for are written on its next run.")
@@ -730,7 +738,9 @@ extension DiaryPage {
 
     func loadPresence(_ db: Database? = nil) {
         guard let db = db ?? (try? Database.readOnly(snapshot.database)) else { return }
-        presence = (try? AgentPresence.status(db, project: project)) ?? .never
+        let status = (try? AgentPresence.status(db, project: project)) ?? .never
+        let schedule = project.flatMap { DiarySchedule.summary(db, database: snapshot.database, project: $0) }
+        presence = AgentPresence.badge(status, schedule: schedule)
     }
 
     func loadRetros(_ db: Database, kind: DiaryPeriod.Kind) throws {
@@ -768,7 +778,7 @@ extension DiaryPage {
                 notice = switch presence {
                 case let .connected(connection):
                     "Asked for \(period.label). \(Self.agentName(connection)) writes it the next time it checks the Diary for work."
-                case .away:
+                case .away, .running, .failed, .scheduled:
                     "Asked for \(period.label). It’s written on your agent’s next Diary run."
                 case .never:
                     "Asked for \(period.label). Connect an agent with Set up diary… to write it."

@@ -471,6 +471,29 @@ struct DiaryChecks {
         heartbeat.stop()
         let closed = try AgentPresence.connections(db, project: "Orchard").first { $0.id == session.connectionID }
         try check(closed?.closedAt != nil, "the heartbeat closes the connection when the agent leaves")
+        try scheduleBadge()
+    }
+
+    /// "Daylanes runs it" connects only while it writes, so between runs the badge says the schedule is on.
+    static func scheduleBadge() throws {
+        let now = Date()
+        let at = now.timeIntervalSince1970
+        let never = AgentPresence.Status.never
+        try check(AgentPresence.badge(never, schedule: nil) == .never, "no agent and no schedule is not connected")
+        try check(AgentPresence.badge(never, schedule: .init(agent: .claude, attempt: nil), now: now)
+                  == .scheduled(.claude, lastRun: nil), "a schedule that hasn't run yet is still on schedule")
+        let done = DiarySchedule.Attempt(message: "", at: at - 600)
+        try check(AgentPresence.badge(never, schedule: .init(agent: .claude, attempt: done), now: now)
+                  == .scheduled(.claude, lastRun: Int((at - 600) * 1000)), "a schedule that ran shows when it wrote")
+        let running = DiarySchedule.Attempt(message: "", at: at - 60, running: true)
+        try check(AgentPresence.badge(never, schedule: .init(agent: .codex, attempt: running), now: now) == .running(.codex),
+                  "a run in progress shows as writing")
+        let stuck = DiarySchedule.Attempt(message: "", at: at - 2 * 3600, running: true)
+        try check(AgentPresence.badge(never, schedule: .init(agent: .codex, attempt: stuck), now: now)
+                  == .scheduled(.codex, lastRun: nil), "a run stuck for hours doesn't show as writing")
+        let failed = DiarySchedule.Attempt(message: "Claude Code stopped with exit status 1.", at: at - 60)
+        try check(AgentPresence.badge(never, schedule: .init(agent: .claude, attempt: failed), now: now)
+                  == .failed(.claude, message: failed.message), "a failed run says so")
     }
 
     /// A date always maps to its own window, writing one date leaves the others alone, and gaps are due.

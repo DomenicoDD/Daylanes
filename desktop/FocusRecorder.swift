@@ -109,6 +109,12 @@ final class FocusRecorder: NSObject, ObservableObject {
             }
         }
         if chromeSetup == nil, !Self.isDemo { Task { chromeSetup = await ChromeBridge.install() } }
+        // A Diary schedule installed by an older or moved copy of Daylanes starts a tool that is no longer
+        // there, so its runs never happen. Point it at this copy.
+        if !Self.isDemo, let cli = Bundle.main.url(forAuxiliaryExecutable: "TrackerCLI")?.path {
+            let database = Values.resolvedPath(Values.databasePath())
+            Task.detached(priority: .utility) { DiarySchedule.repair(database: database, cli: cli) }
+        }
         Task { await refreshChromeProfiles() }
         do {
             lease = try RecordingLease()

@@ -105,6 +105,40 @@ enum AgentPresence {
         return .never
     }
 
+    /// What the Diary's agent badge says, from the open connections and a "Daylanes runs it" schedule.
+    /// A scheduled run only connects while it writes, so a project with a schedule is never "not connected".
+    enum Badge: Equatable, Sendable {
+        /// An agent session with the Diary tools is open now.
+        case connected(Connection)
+        /// Daylanes started the agent and it hasn't finished yet.
+        case running(DiaryAgent)
+        /// The last scheduled run didn't save the diary.
+        case failed(DiaryAgent, message: String)
+        /// Daylanes starts the agent on its own; `lastRun` is when it last wrote (milliseconds), if ever.
+        case scheduled(DiaryAgent, lastRun: Int?)
+        case away(lastWork: Int, Connection)
+        case never
+    }
+
+    static func badge(_ status: Status, schedule: DiarySchedule.Summary?, now: Date = .now) -> Badge {
+        if case let .connected(connection) = status { return .connected(connection) }
+        guard let schedule else {
+            if case let .away(worked, connection) = status { return .away(lastWork: worked, connection) }
+            return .never
+        }
+        let lastWork: Int? = if case let .away(worked, _) = status { worked } else { nil }
+        if let attempt = schedule.attempt {
+            // The same hour run() waits before it treats a run as stuck.
+            if attempt.running == true, now.timeIntervalSince1970 - attempt.at < 60 * 60 { return .running(schedule.agent) }
+            if !attempt.message.isEmpty, attempt.running != true { return .failed(schedule.agent, message: attempt.message) }
+            if attempt.running != true {
+                let finished = Int(attempt.at * 1000)
+                return .scheduled(schedule.agent, lastRun: max(finished, lastWork ?? 0))
+            }
+        }
+        return .scheduled(schedule.agent, lastRun: lastWork)
+    }
+
     /// Keeps one server's connection fresh from a background queue while it serves on the main thread.
     final class Heartbeat {
         private let timer: DispatchSourceTimer

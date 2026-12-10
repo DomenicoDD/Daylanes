@@ -134,6 +134,42 @@ enum DiarySchedule {
         return Runner(agent: agent, executable: arguments[5], directory: arguments[6])
     }
 
+    /// The Daylanes command-line tool an installed schedule starts. It goes stale when Daylanes is moved or
+    /// renamed (for example from Tracker.app to Daylanes.app), and then the schedule silently never runs.
+    static func installedCLI(_ id: UUID) -> String? {
+        guard let data = try? Data(contentsOf: plistURL(id)),
+              let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+              let arguments = plist["ProgramArguments"] as? [String] else { return nil }
+        return arguments.first
+    }
+
+    /// Points every installed schedule at this copy of Daylanes. Returns the projects whose schedule changed.
+    @discardableResult
+    static func repair(database: String, cli: String) -> [String] {
+        guard let db = try? Database.readOnly(database),
+              let rows = try? db.query("SELECT project, id FROM diary_routines") else { return [] }
+        var repaired: [String] = []
+        for row in rows {
+            guard let project = row["project"].string, let id = row["id"].string.flatMap(UUID.init(uuidString:)),
+                  let runner = installed(id, database: database), let current = installedCLI(id), current != cli,
+                  (try? install(id, database: database, cli: cli, runner: runner)) != nil else { continue }
+            repaired.append(project)
+        }
+        return repaired
+    }
+
+    /// A project's "Daylanes runs it" schedule, as the Diary badge shows it.
+    struct Summary: Equatable, Sendable {
+        let agent: DiaryAgent
+        let attempt: Attempt?
+    }
+
+    static func summary(_ db: Database, database: String, project: String) -> Summary? {
+        guard let routine = try? DiaryStore.routine(db, project: project),
+              let runner = installed(routine.id, database: database) else { return nil }
+        return Summary(agent: runner.agent, attempt: try? lastAttempt(db, routine: routine.id))
+    }
+
     /// Installs the schedule, replacing an existing one for the same routine.
     static func install(_ id: UUID, database: String, cli: String, runner: Runner) throws {
         try validate(runner)
@@ -301,7 +337,7 @@ enum DiarySchedule {
     }
 
     /// The last scheduled run. An empty message means the run saved the diary.
-    struct Attempt: Codable, Equatable {
+    struct Attempt: Codable, Equatable, Sendable {
         let message: String
         let at: TimeInterval
         var running: Bool?
