@@ -778,7 +778,7 @@ extension DiaryPage {
                 notice = switch presence {
                 case let .connected(connection):
                     "Asked for \(period.label). \(Self.agentName(connection)) writes it the next time it checks the Diary for work."
-                case .away:
+                case .away, .running, .failed, .scheduled:
                     "Asked for \(period.label). It’s written on your agent’s next Diary run."
                 case .never:
                     "Asked for \(period.label). Connect an agent with Set up diary… to write it."
