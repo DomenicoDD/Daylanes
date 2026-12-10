@@ -10,6 +10,7 @@ Run it only against an empty, throwaway ledger (bin/demo does that). It never to
 import argparse
 import json
 import os
+import plistlib
 import pwd
 import random
 import sqlite3
@@ -367,7 +368,7 @@ def seed_rules(con):
                     (str(uuid.uuid4()), field, keyword, scope, tag, project))
 
 
-def seed_diary(con, zone, zone_name, today):
+def seed_diary(con, zone, zone_name, today, cli, db, home):
     cutoff = time(5)
     days = list(reversed(workdays(today, 6)))
     for project, notes in DIARY.items():
@@ -375,6 +376,8 @@ def seed_diary(con, zone, zone_name, today):
                    "brief": "Review my work for this project and write the day's diary.", "firstDay": days[-1].isoformat()}
         con.execute("INSERT INTO diary_routines (project, id, profile) VALUES (?, ?, ?)",
                     (project, routine["id"], json.dumps(routine)))
+        if project == "Lumen app":
+            seed_schedule(con, zone, today, routine, cli, db, home)
         for day, note in zip(days, notes):
             start = datetime.combine(day, cutoff, tzinfo=zone)
             end = datetime.combine(day + timedelta(days=1), cutoff, tzinfo=zone)
@@ -382,6 +385,21 @@ def seed_diary(con, zone, zone_name, today):
             con.execute("INSERT INTO diary_entries (project, work_date, window, through, revision, content) "
                         "VALUES (?, ?, ?, ?, 1, ?)",
                         (project, day.isoformat(), json.dumps(window), millis(end), json.dumps(note)))
+
+
+def seed_schedule(con, zone, today, routine, cli, db, home):
+    """Shows "Daylanes runs it" for one project: the schedule file only, never loaded into launchd, and a run
+    that wrote this morning. The file lives in the demo home, so the real LaunchAgents folder is untouched."""
+    folder = os.path.join(home, "Library", "LaunchAgents")
+    os.makedirs(folder, exist_ok=True)
+    label = "com.domenicodidonna.tracker.diary." + routine["id"].lower()
+    plist = {"Label": label,
+             "ProgramArguments": [cli, "diary-run", db, routine["id"], routine["agent"], "/usr/bin/true", home]}
+    with open(os.path.join(folder, label + ".plist"), "wb") as handle:
+        plistlib.dump(plist, handle)
+    ran = datetime.combine(today, time(5, 40), tzinfo=zone).timestamp()
+    con.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)",
+                ("diary_schedule_status/" + routine["id"], json.dumps({"message": "", "at": ran})))
 
 
 def main():
@@ -407,7 +425,7 @@ def main():
         counts = seed_activity(con, home, zone, now.date(), now)
         seed_github(con, now)
         seed_rules(con)
-        seed_diary(con, zone, zone_name, now.date())
+        seed_diary(con, zone, zone_name, now.date(), args.cli, db, home)
     con.close()
     print(f"seed: {counts[0]} activity blocks and {counts[1]} agent and manual entries in {db}")
 
