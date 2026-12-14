@@ -267,10 +267,11 @@ struct FocusTimeline: View {
     @State private var ruleHint: RuleHint?
     @State private var showQuickProject = false
     @State private var assignAfterCreate: [FocusRow] = []
-    /// Your time and billing for the week shown, from the same snapshot the Reports use; nil in Day view.
-    @State private var weekTotals: WeekTotals?
+    /// Your time and billing for the day or week shown, from the same snapshot as the Reports and client pages, so
+    /// agent work billed by usage counts too (the day's billing spans carry amounts for time-billed work only).
+    @State private var periodTotals: PeriodTotals?
 
-    private struct WeekTotals: Decodable {
+    private struct PeriodTotals: Decodable {
         let dailyHumanMillis: [String: Double]
         let billing: BillingSummary?
     }
@@ -447,27 +448,14 @@ struct FocusTimeline: View {
 
     /// The numbers beside the date: your time, agent run time, what it bills, and app time still to assign.
     private var periodStats: [StatRow.Item] {
-        let logged = span == .week ? weekTotals.map { Array($0.dailyHumanMillis.values) } ?? []
+        let logged = span == .week ? periodTotals.map { Array($0.dailyHumanMillis.values) } ?? []
             : days.compactMap(\.loggedHumanMillis)
         let you = logged.isEmpty
             ? days.flatMap(\.completedAppTime).filter { $0.project != nil }.reduce(0) { $0 + $1.seconds }
             : logged.reduce(0, +) / 1000
         let perAgent = days.flatMap(\.agents).compactMap(\.runtimeMillis).reduce(0, +)
         let agents = (perAgent > 0 ? perAgent : days.compactMap(\.agentRuntimeMillis).reduce(0, +)) / 1000
-        let billable: String
-        if span == .week {
-            if let bill = weekTotals?.billing, !bill.clients.isEmpty {
-                billable = costText(bill.total, currency: bill.currency)
-            } else {
-                billable = "—"
-            }
-        } else {
-            let spans = days.compactMap(\.billing).flatMap { $0.you + $0.ai }
-            let amounts = spans.compactMap { Decimal(string: $0.amount ?? "", locale: Locale(identifier: "en_US_POSIX")) }
-            billable = amounts.isEmpty
-                ? (spans.isEmpty ? "—" : duration(spans.reduce(0) { $0 + $1.billedMillis } / 1000))
-                : amounts.reduce(0, +).formatted(.currency(code: ledger.snapshot?.currency ?? "EUR"))
-        }
+        let billable = periodTotals?.billing.flatMap { $0.clients.isEmpty ? nil : costText($0.total, currency: $0.currency) } ?? "—"
         let review = days.reduce(0) { $0 + $1.unassignedAppSeconds }
         return [
             .init(label: "You", value: you > 0 ? duration(you) : "—"),
@@ -754,18 +742,18 @@ struct FocusTimeline: View {
             let decoder = JSONDecoder()
             let result = span == .week ? try decoder.decode(Week.self, from: data).days
                 : [try decoder.decode(DayActivity.self, from: data)]
-            var totals: WeekTotals?
-            if span == .week, let first = result.first?.day, let last = result.last?.day,
+            var totals: PeriodTotals?
+            if let first = result.first?.day, let last = result.last?.day,
                let end = try? Day.parse(last).adding(days: 1).iso {
                 // The stat row's own numbers: leave them out rather than fail the week if this read fails.
                 let snapshot = try? await Ledger.run(["snapshot", "--with-human-time", "--start", first, "--end", end])
                 let snake = JSONDecoder()
                 snake.keyDecodingStrategy = .convertFromSnakeCase
-                totals = snapshot.flatMap { try? snake.decode(WeekTotals.self, from: $0) }
+                totals = snapshot.flatMap { try? snake.decode(PeriodTotals.self, from: $0) }
             }
             guard !Task.isCancelled else { return }
             days = result
-            weekTotals = totals
+            periodTotals = totals
             loadedRange = range
             error = nil
         } catch {
