@@ -11,7 +11,7 @@
 
 <p align="center">
   <a href="https://daylanes.app/download"><img src="https://img.shields.io/badge/Download_for_Mac-111111?style=for-the-badge&logo=apple&logoColor=white" alt="Download for Mac"></a>
-  <a href="https://daylanes.app"><img src="https://img.shields.io/badge/daylanes.app-5856D6?style=for-the-badge&logo=safari&logoColor=white" alt="Visit daylanes.app"></a>
+  <a href="https://daylanes.app"><img src="https://img.shields.io/badge/daylanes.app-059669?style=for-the-badge&logo=safari&logoColor=white" alt="Visit daylanes.app"></a>
 </p>
 
 <p align="center">
@@ -19,7 +19,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-2AC561" alt="MIT License"></a>
   <img src="https://img.shields.io/badge/macOS-14%2B-000000?logo=apple&logoColor=white" alt="macOS 14 or later">
   <img src="https://img.shields.io/badge/Swift-native-F05138?logo=swift&logoColor=white" alt="Native Swift">
-  <img src="https://img.shields.io/badge/MCP-local_server-5856D6" alt="Local MCP server">
+  <img src="https://img.shields.io/badge/MCP-local_server-059669" alt="Local MCP server">
   <a href="https://github.com/DomenicoDD/Daylanes/stargazers"><img src="https://img.shields.io/github/stars/DomenicoDD/Daylanes?style=flat&logo=github&color=F4A02A" alt="GitHub stars"></a>
 </p>
 
@@ -44,18 +44,18 @@
 ## Interface preview
 
 <p align="center">
-  <img src="docs/readme/tour.gif" alt="A tour of Daylanes: Timeline, Overview, Diary, Review, Reports and Clients" width="820"><br>
-  <sub><b>A quick tour</b> · Timeline, Overview, Diary, Review, Reports and Clients</sub>
+  <img src="docs/readme/tour.gif" alt="A tour of Daylanes: Timeline, Diary, Review, Reports, Clients and Projects" width="820"><br>
+  <sub><b>A quick tour</b> · Timeline, Diary, Review, Reports, Clients and Projects</sub>
 </p>
 
 <table>
   <tr>
     <td width="50%" valign="top">
       <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="docs/readme/overview-dark.png">
-        <img src="docs/readme/overview-light.png" alt="Overview: the week's human time, agent runs, expenses and API value" width="100%">
+        <source media="(prefers-color-scheme: dark)" srcset="docs/readme/clients-dark.png">
+        <img src="docs/readme/clients-light.png" alt="Clients: time, agent tokens and API value for each client" width="100%">
       </picture>
-      <br><sub><b>Overview</b> · the week at a glance: hours, agents, spend and API value</sub>
+      <br><sub><b>Clients</b> · time, agent tokens and API value for every client</sub>
     </td>
     <td width="50%" valign="top">
       <picture>
@@ -112,7 +112,7 @@ Daylanes puts both on the same timeline. You see the hours you spent, the thread
   <img src="https://img.shields.io/badge/OpenCode-3C3C43" alt="OpenCode">
   <img src="https://img.shields.io/badge/Gemini_CLI-4285F4" alt="Gemini CLI">
   <img src="https://img.shields.io/badge/GitHub_Copilot_CLI-24292F" alt="GitHub Copilot CLI">
-  <img src="https://img.shields.io/badge/Cline-5856D6" alt="Cline">
+  <img src="https://img.shields.io/badge/Cline-059669" alt="Cline">
   <img src="https://img.shields.io/badge/Amp-F4A02A" alt="Amp">
   <img src="https://img.shields.io/badge/Goose-2AC561" alt="Goose">
   <img src="https://img.shields.io/badge/Droid-8B5AF3" alt="Droid">
