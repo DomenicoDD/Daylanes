@@ -54,13 +54,12 @@ struct AppMenuCommands: Commands {
                 .keyboardShortcut("e", modifiers: [.command, .shift])
         }
         CommandGroup(before: .toolbar) {
-            page("Overview", .overview, key: "1")
-            page("Timeline", .timeline, key: "2")
-            page("Diary", .diary, key: "3")
-            page("Review", .review, key: "4")
-            page("Reports", .reports, key: "5")
-            page("Clients", .clients, key: "6")
-            page("Projects", .projects, key: "7")
+            page("Timeline", .timeline, key: "1")
+            page("Diary", .diary, key: "2")
+            page("Review", .review, key: "3")
+            page("Reports", .reports, key: "4")
+            page("Clients", .clients, key: "5")
+            page("Projects", .projects, key: "6")
             Divider()
         }
         CommandMenu("Tracking") {

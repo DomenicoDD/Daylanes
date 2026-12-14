@@ -530,7 +530,7 @@ struct DayCalendar: View {
     private func header(_ column: Column) -> some View {
         VStack(alignment: .leading, spacing: 1) {
             if previewSource == nil {
-                Text(column.title).font(.callout.weight(.semibold)).foregroundStyle(column.id == "you" ? Theme.accent : Theme.text)
+                Text(column.title).font(.callout.weight(.semibold)).foregroundStyle(column.id == "you" ? Theme.accentText : Theme.text)
                     .lineLimit(1)
             }
             Text(column.subtitle).font(.caption).foregroundStyle(Theme.secondary)
@@ -761,7 +761,7 @@ struct DayCalendar: View {
                         : billed + 60 <= window
                             ? "You worked \(duration(billed)) on it during these \(duration(window)). Breaks under 10 minutes join the block but aren't billed."
                             : "Time on other projects at the same moment bills each project; overlaps within this project count once.",
-                    span.agentMode == "usage" ? "Billed by usage: see Overview for the API-credit amount" : "",
+                    span.agentMode == "usage" ? "Billed by usage: see the client’s page or Reports for the API-credit amount" : "",
                     "Set rates on the client or project.",
                 ].filter { !$0.isEmpty })
             case let .agent(thread, run):

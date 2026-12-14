@@ -247,7 +247,7 @@ struct FocusTimeline: View {
     @EnvironmentObject private var ledger: LedgerModel
     let projects: [Project]
     let timezone: String
-    /// A day another page asked to open, such as a day in the Overview's week strip.
+    /// A day another page asked to open.
     @Binding var jump: Date?
     let didClassify: () -> Void
 
@@ -393,74 +393,67 @@ struct FocusTimeline: View {
         return formatter.string(from: periodStart, to: end)
     }
 
-    /// Two weeks of days, starting on the Monday before the selected date's week.
-    private var stripDays: [DateStripDay] {
-        let monday = calendar.dateInterval(of: .weekOfYear, for: date)?.start ?? date
-        return (0..<14).compactMap { offset in
-            calendar.date(byAdding: .day, value: offset, to: monday).map { DateStripDay(date: $0) }
-        }
-    }
-
     private var heading: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            PageHeader(title: title,
-                       subtitle: span == .week ? weekRange : date.formatted(zoned(.dateTime.weekday(.wide).day().month(.wide).year()))) {
-                HStack(spacing: 6) {
-                    HStack(spacing: 2) {
-                        ForEach(ActivitySpan.allCases) { item in
-                            Button(item.rawValue) { span = item }
-                                .buttonStyle(SegmentStyle(selected: span == item))
-                        }
+        HStack(alignment: .center, spacing: 22) {
+            HStack(spacing: 8) {
+                Button(span == .week ? "Previous week" : "Previous day", systemImage: "chevron.left") { movePeriod(-1) }
+                    .buttonStyle(CircleButtonStyle())
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(title).font(.system(size: 22, weight: .bold)).foregroundStyle(Theme.text)
+                        .lineLimit(1).fixedSize()
+                        .accessibilityAddTraits(.isHeader)
+                    Text(span == .week ? weekRange : date.formatted(zoned(.dateTime.weekday(.abbreviated).day().month(.abbreviated))))
+                        .font(.caption).foregroundStyle(Theme.secondary).lineLimit(1).fixedSize()
+                }
+                Button(span == .week ? "Next week" : "Next day", systemImage: "chevron.right") { movePeriod(1) }
+                    .buttonStyle(CircleButtonStyle())
+                    .disabled(periodIsCurrent)
+            }
+            if loadedRange == rangeKey, !days.isEmpty {
+                StatRow(items: periodStats)
+                    .layoutPriority(-1)
+            }
+            Spacer(minLength: 0)
+            HStack(spacing: 6) {
+                HStack(spacing: 2) {
+                    ForEach(ActivitySpan.allCases) { item in
+                        Button(item.rawValue) { span = item }
+                            .buttonStyle(SegmentStyle(selected: span == item))
                     }
-                    .padding(2)
-                    .background(Theme.block, in: Capsule())
-                    Button("Rules") { showRules = true }
-                        .buttonStyle(PillButtonStyle())
-                        .disabled(!recorder.ready)
-                        .help("Manage tracking rules")
-                    Button(span == .week ? "This week" : "Today") { date = Date() }
-                        .buttonStyle(PillButtonStyle())
-                        .disabled(periodIsCurrent)
-                    Button(span == .week ? "Previous week" : "Previous day", systemImage: "chevron.left") { movePeriod(-1) }
-                        .buttonStyle(CircleButtonStyle())
-                    Button(span == .week ? "Next week" : "Next day", systemImage: "chevron.right") { movePeriod(1) }
-                        .buttonStyle(CircleButtonStyle())
-                        .disabled(periodIsCurrent)
                 }
-                .fixedSize()
+                .padding(2)
+                .background(Theme.block, in: Capsule())
+                Button("Rules") { showRules = true }
+                    .buttonStyle(PillButtonStyle())
+                    .disabled(!recorder.ready)
+                    .help("Manage tracking rules")
+                Button(span == .week ? "This week" : "Today") { date = Date() }
+                    .buttonStyle(PillButtonStyle())
+                    .disabled(periodIsCurrent)
             }
-            if span == .day {
-                DateStrip(days: stripDays, selected: date, calendar: calendar) { day in
-                    date = min(day, Date())
-                }
-                if loadedRange == rangeKey, let day = days.first {
-                    daySentence(day)
-                }
-            }
+            .fixedSize()
         }
     }
 
-    private func daySentence(_ day: DayActivity) -> some View {
-        let review = day.unassignedAppSeconds
-        let threads = day.agentThreads ?? []
-        let projects = Set(threads.compactMap(\.project))
-        let billed = (day.billing?.you ?? []).reduce(0.0) { $0 + $1.billedMillis } / 1000
-        var parts: [SummarySentence.Part] = [
-            .text("Logged time"), .chip(hoursText(day.loggedHumanMillis.map { String($0 / 3_600_000) }), .blue),
+    /// The numbers beside the date: your time, agent run time, what it bills, and app time still to assign.
+    private var periodStats: [StatRow.Item] {
+        let logged = days.compactMap(\.loggedHumanMillis)
+        let you = logged.isEmpty
+            ? days.flatMap(\.completedAppTime).filter { $0.project != nil }.reduce(0) { $0 + $1.seconds }
+            : logged.reduce(0, +) / 1000
+        let agents = days.flatMap(\.agents).compactMap(\.runtimeMillis).reduce(0, +) / 1000
+        let spans = days.compactMap(\.billing).flatMap { $0.you + $0.ai }
+        let amounts = spans.compactMap { Decimal(string: $0.amount ?? "", locale: Locale(identifier: "en_US_POSIX")) }
+        let billable = amounts.isEmpty
+            ? (spans.isEmpty ? "—" : duration(spans.reduce(0) { $0 + $1.billedMillis } / 1000))
+            : amounts.reduce(0, +).formatted(.currency(code: ledger.snapshot?.currency ?? "EUR"))
+        let review = days.reduce(0) { $0 + $1.unassignedAppSeconds }
+        return [
+            .init(label: "You", value: you > 0 ? duration(you) : "—"),
+            .init(label: "Agents", value: agents > 0 ? duration(agents) : "—"),
+            .init(label: "Billable", value: billable),
+            .init(label: "To assign", value: review > 0 ? duration(review) : "—", highlighted: review > 0),
         ]
-        if review > 0 {
-            parts += [.text("·"), .chip(duration(review), .amber), .text("to assign")]
-        }
-        if !threads.isEmpty {
-            parts += [.text("· Agents ran"), .chip("\(threads.count) \(threads.count == 1 ? "thread" : "threads")", .neutral)]
-            if !projects.isEmpty {
-                parts += [.text("on"), .chip("\(projects.count) \(projects.count == 1 ? "project" : "projects")", .blue)]
-            }
-        }
-        if billed >= 60 {
-            parts += [.text("· billable"), .chip(hoursText(String(billed / 3600)), .green)]
-        }
-        return SummarySentence(parts: parts)
     }
 
     @ViewBuilder
