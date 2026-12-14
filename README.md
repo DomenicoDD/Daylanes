@@ -133,7 +133,7 @@ codex plugin marketplace add DomenicoDD/Daylanes
 
 ## Get Daylanes
 
-**[Download for Mac](https://daylanes.app/download)** (Apple silicon and Intel, macOS 14 or later). The signed and notarized app starts with a **14-day free trial**. A licence is **$39**, or **$29** if you buy during the trial, and includes every future update on up to two Macs.
+**[Download for Mac](https://daylanes.app/download)** (Apple silicon and Intel, macOS 14 or later). The signed and notarized app starts with a **14-day free trial**. A licence is **$19.99**, or **$9.99** if you buy during the trial, and includes every future update on up to two Macs.
 
 The source is MIT licensed, and you can build the app yourself for free.
 

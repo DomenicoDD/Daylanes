@@ -17,8 +17,8 @@ final class Licensing: ObservableObject {
     private static let secondsPerDay: TimeInterval = 86_400
     /// How long a licensed Mac keeps working without reaching Polar.
     static let offlineGraceDays = 14
-    static let fullPrice = 39
-    static let trialPrice = 29
+    static let fullPrice = "19.99"
+    static let trialPrice = "9.99"
     private static let verificationPendingMessage = "Polar could not verify your licence. Your saved key was kept. Daylanes will check again automatically."
     private static let inactiveKeyMessage = "Your licence key is no longer valid. If you think this is a mistake, contact support."
 
@@ -75,7 +75,7 @@ final class Licensing: ObservableObject {
     /// never locked here: offline owners keep working, and a revoked key is cleared by `validate`.
     var isLocked: Bool { status == .trialEnded }
 
-    var price: Int {
+    var price: String {
         if case .trial = status { return Self.trialPrice }
         return Self.fullPrice
     }

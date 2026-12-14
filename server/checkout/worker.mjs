@@ -2,7 +2,7 @@
 // Polar checkouts. The Polar access token lives here as a secret; the app never sees it.
 //
 // POST /trial     {"install_id": "<uuid>"}  -> {"trial_ends_at": ISO date, "trial_days": 14, "in_trial": bool}
-// POST /checkout  {"install_id": "<uuid>"}  -> {"url": Polar checkout URL, "price": 29 | 39}
+// POST /checkout  {"install_id": "<uuid>"}  -> {"url": Polar checkout URL, "price": 9.99 | 19.99}
 // GET  /buy                                 -> 302 to a Polar checkout at the full price (for the website)
 //
 // Every checkout accepts discount codes, so promotions (a Black Friday code, say) need only a
@@ -13,14 +13,14 @@
 //   POLAR_TOKEN        secret, Organization Access Token with the checkouts:write scope
 //   POLAR_API          https://sandbox-api.polar.sh while testing, https://api.polar.sh live
 //   PRODUCT_ID         the Daylanes product's ID
-//   TRIAL_DISCOUNT_ID  the code-less 10 USD discount's ID (39 USD list price -> 29 USD)
+//   TRIAL_DISCOUNT_ID  the code-less 10 USD discount's ID (19.99 USD list price -> 9.99 USD)
 //   SUCCESS_URL        optional page shown after paying, may contain checkout_id={CHECKOUT_ID}
 
 export const TRIAL_DAYS = 14;
 const LEGACY_TRIAL_DAYS = 7;
 const DAY_MS = 86_400_000;
-const FULL_PRICE = 39;
-const TRIAL_PRICE = 29;
+const FULL_PRICE = 19.99;
+const TRIAL_PRICE = 9.99;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export default {

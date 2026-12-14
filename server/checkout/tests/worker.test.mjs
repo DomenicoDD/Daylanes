@@ -52,7 +52,7 @@ test("checkout applies the trial discount only inside the trial", async (t) => {
   });
   env.store.set(`trial:${ID}`, { value: new Date(Date.now() - 86_400_000).toISOString(), metadata: null });
   const inside = await (await worker.fetch(post("/checkout", { install_id: ID }), env)).json();
-  assert.deepEqual(inside, { url: "https://sandbox.polar.sh/checkout/abc", price: 29 });
+  assert.deepEqual(inside, { url: "https://sandbox.polar.sh/checkout/abc", price: 9.99 });
   assert.equal(sent[0].url, "https://sandbox-api.polar.sh/v1/checkouts/");
   assert.equal(sent[0].init.headers.Authorization, "Bearer polar_oat_test");
   assert.equal(sent[0].init.headers["Polar-Version"], "2026-10");
@@ -64,7 +64,7 @@ test("checkout applies the trial discount only inside the trial", async (t) => {
 
   env.store.set(`trial:${ID}`, { value: "2020-01-01T00:00:00.000Z", metadata: null });
   const after = await (await worker.fetch(post("/checkout", { install_id: ID }), env)).json();
-  assert.equal(after.price, 39);
+  assert.equal(after.price, 19.99);
   assert.equal(sent[1].body.allow_discount_codes, true);
   assert.equal(sent[1].body.discount_id, undefined);
 });
