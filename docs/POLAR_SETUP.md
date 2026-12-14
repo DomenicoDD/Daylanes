@@ -9,7 +9,7 @@ sales.
 
 | | |
 |---|---|
-| Price | 39 USD once. 29 USD if bought during the 14-day trial. |
+| Price | 19.99 USD once. 9.99 USD if bought during the 14-day trial (changed 2026-12-14, was 39 / 29). |
 | Licence | Perpetual: works forever and includes every future update (changed 2026-11-25, was 12 months of updates). 2 Macs per key. |
 | Key expiry in Polar | **None.** |
 | Trial price | A code-less 10 USD discount that only the checkout server can apply. Nobody can share a code. |
@@ -25,7 +25,7 @@ App (Settings > Account)
 ```
 
 - The **Worker** decides whether you are still in the trial, so changing the Mac's clock doesn't
-  help. It creates a Polar checkout at 29 or 39 USD and the app opens it in the browser.
+  help. It creates a Polar checkout at 9.99 or 19.99 USD and the app opens it in the browser.
 - After paying, the customer finds the key on their Polar **purchases page**. Polar's receipt email
   links to it. They paste it into Settings > Account.
 - A valid key unlocks every build, old and new. There is no update window and no renewal.
@@ -39,7 +39,7 @@ from inside Polar. Your bank account must be in the same country as you (Italy i
 its local currency. Wise, Payoneer and Revolut virtual accounts usually fail Stripe's checks.
 
 Fees on Polar's Starter plan: 5% + 0.50 USD per sale, +1.5% for non-US cards, plus Stripe's payout
-fee. A 39 USD sale nets about 35.90 USD, a 29 USD sale about 26.60 USD.
+fee. A 19.99 USD sale nets about 18.20 USD, a 9.99 USD sale about 8.85 USD (non-US card).
 
 ## Step 1. Create the sandbox organization
 
@@ -68,7 +68,7 @@ fee. A 39 USD sale nets about 35.90 USD, a 29 USD sale about 26.60 USD.
 |---|---|
 | Name | `Daylanes` |
 | Description | One or two sentences. Polar's review wants a real description. |
-| Pricing | **One-time purchase**, **Fixed price**, **39 USD** |
+| Pricing | **One-time purchase**, **Fixed price**, **19.99 USD** |
 | Benefits | Attach the licence key benefit from step 2 |
 
 Save, then copy the **Product ID** from the product page (or its URL).
@@ -151,7 +151,7 @@ curl -s -X POST https://daylanes-checkout.<you>.workers.dev/checkout \
 # {"url":"https://sandbox.polar.sh/checkout/…","price":29}
 ```
 
-Open that URL: the checkout should show 39 USD minus "Trial price" 10 USD = 29 USD, and an "Add discount code" field.
+Open that URL: the checkout should show 19.99 USD minus "Trial price" 10 USD = 9.99 USD, and an "Add discount code" field.
 
 ## Step 7. Point the app at Polar and the Worker
 
@@ -172,12 +172,12 @@ Rebuild with `TRACKER_ENABLE_PAYMENTS=1 bin/build-desktop`. The official `bin/re
 Test card: `4242 4242 4242 4242`, any future expiry, any CVC. Sandbox emails only go to members
 of the organization, so buy with your own email.
 
-1. **Buy inside the trial.** Settings > Account > "Buy for 29 USD…". Pay. Open your purchases
+1. **Buy inside the trial.** Settings > Account > "Buy for 9.99 USD…". Pay. Open your purchases
    page from the receipt email, copy the `DAYLANES-…` key, paste it, Activate. The pane should say
    "Licensed to …" and "Updates included until <a year from today>".
 2. **Buy after the trial.** In Cloudflare > Workers KV > TRIALS, edit this Mac's `trial:<id>` value
    to a past date (for example `2020-01-01T00:00:00.000Z`). The Buy button on a second test
-   install (or the curl above with a new UUID and an edited KV entry) should show 39 USD.
+   install (or the curl above with a new UUID and an edited KV entry) should show 19.99 USD.
 3. **Third Mac is refused.** Activate the same key twice more (the app on a second Mac, or a curl
    to `https://sandbox-api.polar.sh/v1/customer-portal/license-keys/activate` with
    `{"key":"…","organization_id":"…","label":"test"}`). The third activation must fail with 403.
@@ -187,11 +187,11 @@ of the organization, so buy with your own email.
 
 ## Step 9. Website checkout link (for the Cloudflare site, PR 19)
 
-The site's Buy button doesn't know about a trial, so it sells at 39 USD. Two options:
+The site's Buy button doesn't know about a trial, so it sells at 19.99 USD. Two options:
 
 - **Polar Checkout Link (simplest):** Products > Checkout Links > New, product Daylanes, discount
   codes off. Use the link on the site's Buy button.
-- **Worker:** link to `https://<worker>/buy`, which creates a fresh 39 USD checkout and redirects.
+- **Worker:** link to `https://<worker>/buy`, which creates a fresh 19.99 USD checkout and redirects.
 
 The production checkout Worker sets `SUCCESS_URL` to the Daylanes licence page, which verifies
 the checkout with Polar before reporting a GA4 `purchase`. A browser sends it only after opt-in
