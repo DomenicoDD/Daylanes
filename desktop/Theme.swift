@@ -17,7 +17,7 @@ enum Theme {
     static let chrome = Color(nsColor: NSColor(hex: 0x15181E))
     static let sidebarSelected = Color(nsColor: NSColor(hex: 0x262B35))
     static let chromeField = Color(nsColor: NSColor(hex: 0x232731))
-    static let card = dynamic(light: 0xFFFFFF, dark: 0x1C1C1F)
+    static let card = dynamic(light: 0xFFFFFF, dark: 0x1F2229)
     static let block = dynamic(light: 0xF2F4F7, dark: 0x2A2A2E)
     static let blockHover = dynamic(light: 0xE9ECF1, dark: 0x333338)
     static let hairline = dynamic(light: 0x000000, dark: 0xFFFFFF, alpha: 0.07)
