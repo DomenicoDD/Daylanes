@@ -12,7 +12,7 @@ enum SheetTheme {
     }
 
     static let header = Theme.chrome
-    static let headerChip = Color(nsColor: NSColor(hex: 0x2A2A2F))
+    static let headerChip = Color(nsColor: NSColor(hex: 0x262B35))
     static let headerChipText = Color(nsColor: NSColor(hex: 0xD4D4D8))
     static let headerMuted = Color(nsColor: NSColor(hex: 0xA1A1AA))
     static let body = dynamic(light: 0xFFFFFF, dark: 0x1C1C1F)

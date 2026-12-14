@@ -1,9 +1,9 @@
 import AppKit
 import SwiftUI
 
-/// Colours, radii and small building blocks for the woday-inspired look: a near-black window chrome and sidebar,
-/// with the page and the inspector on floating warm cards. Everything follows the system light or dark setting
-/// except the chrome, which stays dark.
+/// Colours, radii and small building blocks for the Daylanes look: a slate window chrome and sidebar, the page on a
+/// rounded white card, neutral grey blocks with a project dot, and one green accent. Everything follows the system
+/// light or dark setting except the chrome, which stays dark.
 enum Theme {
     /// Builds a colour that switches with the window's appearance.
     private static func dynamic(light: UInt32, dark: UInt32, alpha: CGFloat = 1) -> Color {
@@ -14,20 +14,22 @@ enum Theme {
     }
 
     // Surfaces
-    static let chrome = Color(nsColor: NSColor(hex: 0x111113))
-    static let sidebarSelected = Color(nsColor: NSColor(hex: 0x2A2A2E))
-    static let chromeField = Color(nsColor: NSColor(hex: 0x1F1F23))
-    static let card = dynamic(light: 0xFBFAF8, dark: 0x1C1C1F)
-    static let block = dynamic(light: 0xEFEEEB, dark: 0x2A2A2E)
-    static let blockHover = dynamic(light: 0xE6E4E0, dark: 0x333338)
+    static let chrome = Color(nsColor: NSColor(hex: 0x15181E))
+    static let sidebarSelected = Color(nsColor: NSColor(hex: 0x262B35))
+    static let chromeField = Color(nsColor: NSColor(hex: 0x232731))
+    static let card = dynamic(light: 0xFFFFFF, dark: 0x1F2229)
+    static let block = dynamic(light: 0xF2F4F7, dark: 0x2A2A2E)
+    static let blockHover = dynamic(light: 0xE9ECF1, dark: 0x333338)
     static let hairline = dynamic(light: 0x000000, dark: 0xFFFFFF, alpha: 0.07)
 
     // Text
-    static let text = dynamic(light: 0x18181B, dark: 0xF2F2F3)
-    static let secondary = dynamic(light: 0x8E8E93, dark: 0x8E8E93)
+    static let text = dynamic(light: 0x111418, dark: 0xF2F2F3)
+    static let secondary = dynamic(light: 0x667085, dark: 0x8E8E93)
 
-    /// Placeholder accent until the brand colour is chosen.
-    static let accent = Color(nsColor: NSColor(hex: 0x5856D6))
+    /// The Daylanes green: selection, the current-time line, links.
+    static let accent = Color(nsColor: NSColor(hex: 0x059669))
+    /// The accent as text, dark enough to read on the white card.
+    static let accentText = dynamic(light: 0x047857, dark: 0x34D399)
     static let recording = Color(nsColor: NSColor(hex: 0xFF453A))
 
     static let cardRadius: CGFloat = 16
@@ -187,116 +189,6 @@ struct PageHeader<Actions: View>: View {
     }
 }
 
-/// One day in the horizontal date strip.
-struct DateStripDay: Identifiable {
-    let date: Date
-    /// A short total under the weekday, such as "2h 10m"; nil leaves it out.
-    var detail: String?
-    /// 0 to 1, drawn as a thin bar under the day.
-    var progress: Double?
-    var id: Date { date }
-}
-
-/// Horizontal strip of days. The selected day is filled with the accent; future days are dimmed.
-struct DateStrip: View {
-    let days: [DateStripDay]
-    let selected: Date?
-    let calendar: Calendar
-    var boxed = false
-    var select: ((Date) -> Void)?
-
-    var body: some View {
-        HStack(spacing: boxed ? 8 : 2) {
-            ForEach(days) { day in
-                let isSelected = selected.map { calendar.isDate($0, inSameDayAs: day.date) } ?? false
-                let future = calendar.startOfDay(for: day.date) > Date()
-                Button {
-                    select?(day.date)
-                } label: {
-                    cell(day, selected: isSelected, future: future)
-                }
-                .buttonStyle(.plain)
-                .disabled(select == nil || future)
-            }
-        }
-    }
-
-    private func cell(_ day: DateStripDay, selected: Bool, future: Bool) -> some View {
-        let today = calendar.isDateInToday(day.date)
-        let format = Date.FormatStyle(locale: .current, calendar: calendar, timeZone: calendar.timeZone)
-        return VStack(spacing: 1) {
-            Text(day.date.formatted(format.day())).font(.system(size: 17, weight: .semibold))
-            Text(day.date.formatted(format.weekday(.abbreviated))).font(.caption2)
-                .foregroundStyle(selected ? Color.white.opacity(0.85) : Theme.secondary)
-            if let detail = day.detail {
-                Text(detail).font(.caption2.weight(.semibold)).monospacedDigit().padding(.top, 2)
-            }
-            if let progress = day.progress {
-                Capsule().fill(selected ? Color.white.opacity(0.3) : Theme.hairline)
-                    .frame(width: 34, height: 3)
-                    .overlay(alignment: .leading) {
-                        Capsule().fill(selected ? Color.white : Theme.accent)
-                            .frame(width: 34 * min(1, max(0, progress)), height: 3)
-                    }
-                    .padding(.top, 3)
-            } else if today && !selected {
-                Circle().fill(Theme.accent).frame(width: 4, height: 4).padding(.top, 2)
-            }
-        }
-        .foregroundStyle(selected ? Color.white : Theme.text)
-        .opacity(future ? 0.4 : 1)
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, boxed ? 10 : 6)
-        .background {
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(selected ? Theme.accent : Color.clear)
-            if boxed && !selected {
-                RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.hairline)
-            }
-        }
-        .contentShape(Rectangle())
-    }
-}
-
-/// A sentence with inline chips, such as "This week you tracked [12 h] on [5 projects]". Wraps like text.
-struct SummarySentence: View {
-    enum Part {
-        case text(String)
-        case chip(String, Theme.Tint)
-    }
-
-    let parts: [Part]
-
-    var body: some View {
-        FlowLayout(spacing: 5, lineSpacing: 6) {
-            ForEach(Array(words.enumerated()), id: \.offset) { _, part in
-                switch part {
-                case let .text(word):
-                    Text(word).foregroundStyle(Theme.text)
-                case let .chip(label, tint):
-                    Text(label).fontWeight(.medium).foregroundStyle(tint.ink)
-                        .padding(.horizontal, 6).padding(.vertical, 1)
-                        .background(tint.fill, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                }
-            }
-        }
-        .font(.system(size: 14))
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .blockSurface()
-        .accessibilityElement(children: .combine)
-    }
-
-    /// Text is split into words so the layout can wrap between them; chips stay whole.
-    private var words: [Part] {
-        parts.flatMap { part -> [Part] in
-            guard case let .text(text) = part else { return [part] }
-            return text.split(separator: " ").map { .text(String($0)) }
-        }
-    }
-}
-
 /// Lays out children left to right and wraps onto new lines, aligned on their first baseline.
 struct FlowLayout: Layout {
     var spacing: CGFloat = 6
@@ -345,26 +237,40 @@ struct FlowLayout: Layout {
     }
 }
 
-/// Stat tile: small grey label, big number, grey detail.
-struct StatTile: View {
-    let title: String
-    let value: String
-    var detail: String?
+/// A row of small labelled numbers divided by hairlines, such as the totals beside the Timeline's date.
+struct StatRow: View {
+    struct Item: Identifiable {
+        let label: String
+        let value: String
+        var highlighted = false
+        var id: String { label }
+    }
+
+    let items: [Item]
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(title).font(.caption).foregroundStyle(Theme.secondary)
-            Text(value).font(.system(size: 22, weight: .bold)).monospacedDigit().foregroundStyle(Theme.text)
-                .lineLimit(1).minimumScaleFactor(0.7)
-            if let detail {
-                Text(detail).font(.caption2).foregroundStyle(Theme.secondary).lineLimit(1)
+        ViewThatFits(in: .horizontal) {
+            row(items)
+            row(Array(items.prefix(2)))
+            EmptyView()
+        }
+    }
+
+    private func row(_ items: [Item]) -> some View {
+        HStack(spacing: 0) {
+            ForEach(items) { item in
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(item.label).font(.caption).foregroundStyle(Theme.secondary)
+                    Text(item.value).font(.system(size: 16, weight: .bold)).monospacedDigit()
+                        .foregroundStyle(item.highlighted ? Theme.accentText : Theme.text)
+                }
+                .lineLimit(1)
+                .fixedSize()
+                .padding(.horizontal, 16)
+                .overlay(alignment: .leading) { Rectangle().fill(Theme.hairline).frame(width: 1) }
+                .accessibilityElement(children: .combine)
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 13)
-        .frame(maxWidth: .infinity, alignment: .topLeading)
-        .blockSurface()
-        .accessibilityElement(children: .combine)
     }
 }
 

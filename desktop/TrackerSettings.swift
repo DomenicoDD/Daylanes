@@ -520,7 +520,7 @@ struct TrackerSettings: View {
         return IntegrationCard(
             title: "OpenRouter", icon: "point.3.connected.trianglepath.dotted", connected: connected,
             problem: model.openRouterMessage, account: connected ? (detail ?? "Connected") : nil,
-            purpose: "Reads your OpenRouter spend, requests and tokens by model, so Overview shows real API spend next to estimates."
+            purpose: "Reads your OpenRouter spend, requests and tokens by model, so Daylanes can compare real API spend with its estimates."
         ) {
             if connected {
                 if let message = model.openRouterMessage {
@@ -1056,7 +1056,7 @@ private struct SettingsWindowChrome: NSViewRepresentable {
         window.styleMask.insert(.fullSizeContentView)
         window.isMovableByWindowBackground = true
         // The title bar strip shows the window's background, so give it the header's colour.
-        window.backgroundColor = NSColor(hex: 0x111113)
+        window.backgroundColor = NSColor(hex: 0x15181E)
     }
 }
 

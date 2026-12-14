@@ -49,7 +49,7 @@ struct DiaryPage: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            // The header stays put while the days scroll under it. Same column and padding as Overview and
+            // The header stays put while the days scroll under it. Same column and padding as the other pages and
             // Projects, so it doesn't move when switching pages.
             VStack(alignment: .leading, spacing: 14) {
                 PageHeader(title: "Diary", subtitle: status) { actions }
@@ -468,7 +468,7 @@ struct DiaryPage: View {
         var result = style
         result.timeZone = zone
         result.calendar = TimeZones.calendar(zone)
-        // Month first ("Nov 25"), like the Overview and Projects period subtitles, whatever the Mac's region.
+        // Month first ("Nov 25"), like the Projects period subtitles, whatever the Mac's region.
         result.locale = Locale(identifier: "en_US")
         return result
     }

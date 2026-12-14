@@ -48,7 +48,7 @@ private extension View {
 }
 
 enum Page: Hashable {
-    case timeline, diary, review, reports, overview, clients, projects, project(String), client(String)
+    case timeline, diary, review, reports, clients, projects, project(String), client(String)
 
     var title: String {
         switch self {
@@ -56,7 +56,6 @@ enum Page: Hashable {
         case .diary: "Diary"
         case .review: "Review"
         case .reports: "Reports"
-        case .overview: "Overview"
         case .clients: "Clients"
         case .projects: "Projects"
         case let .project(name): name
@@ -149,7 +148,7 @@ struct Dashboard: View {
     @Environment(\.openSettings) private var openSettings
     @AppStorage("settingsTab") private var settingsTab: SettingsSection = .general
     @AppStorage("collapsedSidebarGroups") private var collapsedSidebarGroups = Data()
-    @State private var page: Page? = .overview
+    @State private var page: Page? = .timeline
     @State private var projectFilter = ""
     private static let noClient = "\u{1}no-client"
     @State private var sheet: Sheet?
@@ -169,7 +168,6 @@ struct Dashboard: View {
     /// A project merge waiting for confirmation: (project to merge, project to keep).
     @State private var pendingMerge: (source: String, target: String)?
     @State private var columns = NavigationSplitViewVisibility.all
-    @AppStorage("showInspector") private var showsTodayPanel = true
 
     var body: some View {
         NavigationSplitView(columnVisibility: $columns) {
@@ -194,15 +192,6 @@ struct Dashboard: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .cardSurface()
                 .overlay(alignment: .bottom) { toast }
-                if showsTodayPanel, (page ?? .overview) == .overview, let snapshot = model.snapshot {
-                    TodayPanel(timezone: snapshot.timezone, filter: filter) {
-                        openTimeline(on: Date())
-                    }
-                    .frame(width: 300)
-                    .frame(maxHeight: .infinity)
-                    .cardSurface()
-                    .transition(.move(edge: .trailing).combined(with: .opacity))
-                }
                 if page == .timeline, inspector.content != nil {
                     InspectorPanel(inspector: inspector)
                         .frame(width: 300)
@@ -215,7 +204,7 @@ struct Dashboard: View {
             .animation(.snappy(duration: 0.2), value: inspector.id)
             .padding([.horizontal, .bottom], Theme.cardInset)
             .background(Theme.chrome)
-            .navigationTitle((page ?? .overview).title)
+            .navigationTitle((page ?? .timeline).title)
             .toolbar { toolbar }
             .toolbarBackground(Theme.chrome, for: .windowToolbar)
             .toolbarBackground(.visible, for: .windowToolbar)
@@ -285,8 +274,7 @@ struct Dashboard: View {
     }
 
     private var headerSubtitle: String {
-        guard page == .overview || page == nil else { return subtitle }
-        return "\(periodTitle(model.period)) · \(subtitle)"
+        subtitle
     }
 
     private func periodTitle(_ period: Period) -> String {
@@ -295,7 +283,7 @@ struct Dashboard: View {
 
     private var subtitle: String {
         guard let snapshot = model.snapshot else { return "" }
-        switch page ?? .overview {
+        switch page ?? .timeline {
         case .timeline, .diary: return ""
         case .reports: return reports.subtitle
         case .review: return "\(snapshot.unassigned.count.formatted()) unassigned · \(snapshot.dateLabel)"
@@ -321,7 +309,6 @@ struct Dashboard: View {
 
     private var sidebar: some View {
         List {
-            navRow(.overview) { Label("Overview", systemImage: "chart.bar") }
             navRow(.timeline) { Label("Timeline", systemImage: "calendar") }
             navRow(.diary) { Label("Diary", systemImage: "book") }
             navRow(.review, count: model.snapshot?.unassigned.count ?? 0) { Label("Review", systemImage: "tray") }
@@ -414,7 +401,7 @@ struct Dashboard: View {
         let current: Page = {
             // A client's page has no sidebar row of its own, so keep Clients highlighted.
             if case .client = page { return .clients }
-            return page ?? .overview
+            return page ?? .timeline
         }()
         let selected = current == target
         return Button { page = target } label: {
@@ -500,14 +487,6 @@ struct Dashboard: View {
             }
             .help("Export the selected period as CSV")
             .disabled(model.busy != nil || model.snapshot == nil)
-            if (page ?? .overview) == .overview {
-                Button {
-                    withAnimation(.snappy) { showsTodayPanel.toggle() }
-                } label: {
-                    Label(showsTodayPanel ? "Hide Today panel" : "Show Today panel", systemImage: "sidebar.right")
-                }
-                .help("Show or hide Today beside the Overview")
-            }
         }
         .buttonStyle(CircleButtonStyle(dark: true))
     }
@@ -573,7 +552,7 @@ struct Dashboard: View {
 
     @ViewBuilder
     private func pageActions(_ snapshot: Snapshot) -> some View {
-        switch page ?? .overview {
+        switch page ?? .timeline {
         case let .project(name):
             if let project = snapshot.projects.first(where: { $0.name == name }) {
                 Menu {
@@ -631,7 +610,7 @@ struct Dashboard: View {
     private var toast: some View {
         let message: (String, String)? = if let notice = model.notice {
             (notice, "checkmark.circle")
-        } else if let source = model.sourceMessage, page == .overview || page == .review {
+        } else if let source = model.sourceMessage, page == .timeline || page == .review {
             (source, "info.circle")
         } else {
             nil
@@ -686,7 +665,7 @@ struct Dashboard: View {
                         .padding(.bottom, -14)
                 }
                 if page != .timeline {
-                    PageHeader(title: (page ?? .overview).title, subtitle: model.showingSelectedPeriod ? headerSubtitle : "",
+                    PageHeader(title: (page ?? .timeline).title, subtitle: model.showingSelectedPeriod ? headerSubtitle : "",
                                icon: { if case let .client(name) = page { AnyView(ClientIcon(client: name, size: 30)) } else { nil } }(),
                                openProjectSettings: projectSettingsAction) {
                         if model.showingSelectedPeriod { pageActions(snapshot) }
@@ -694,13 +673,11 @@ struct Dashboard: View {
                     }
                 }
                 if page == .timeline || model.showingSelectedPeriod {
-                    switch page ?? .overview {
+                    switch page ?? .timeline {
                     case .timeline:
                         FocusTimeline(projects: snapshot.projects, timezone: snapshot.timezone, jump: $timelineJump) {
                             Task { await model.reload() }
                         }
-                    case .overview:
-                        usage(snapshot)
                     case .review:
                         review(snapshot)
                     case .reports, .diary:
@@ -934,130 +911,6 @@ struct Dashboard: View {
                 }
             }
         }
-    }
-
-    @ViewBuilder
-    private func usage(_ snapshot: Snapshot) -> some View {
-        if model.period == .week || model.period == .lastWeek {
-            OverviewWeekStrip(snapshot: snapshot, open: openTimeline(on:))
-        }
-        let summaryParts = overviewSummaryParts(snapshot)
-        if !summaryParts.isEmpty { SummarySentence(parts: summaryParts) }
-        HStack(spacing: 12) {
-            let totals = snapshot.totals
-            let loggedHours = snapshot.dailyHumanMillis.values.reduce(0, +) / 3_600_000
-            StatTile(title: "Logged human time", value: hoursText(String(loggedHours)),
-                     detail: snapshot.billing.map { bill in
-                         let hours = bill.clients.flatMap(\.projects).flatMap(\.lines)
-                             .filter { $0.item == "you" }.compactMap { Double($0.hours ?? "") }.reduce(0, +)
-                         return hours > 0 ? "\(hoursText(String(hours))) billable" : "Nothing billable yet"
-                     })
-                .help("Assigned app time, manually logged time, and imported Toggl Track time")
-            StatTile(title: "Expenses", value: costText(totals.providerExpenses, currency: snapshot.currency),
-                     detail: "Actual provider charges")
-            StatTile(title: "API equivalent", value: totals.apiEquivalentUsd.map { costText($0, currency: "USD") } ?? "—",
-                     detail: totals.tokensWithoutApiPrice > 0
-                        ? "\(tokensText(totals.tokensWithoutApiPrice)) unpriced tokens · USD" : "OpenRouter base rates · USD")
-        }
-        ProviderUsageSection(snapshot: snapshot)
-        if let account = snapshot.openrouterAccount {
-            openRouterActivity(account)
-        }
-        agentsSection(snapshot.totals)
-        if let bill = snapshot.billing, !bill.clients.isEmpty {
-            billingSection(bill, title: "Billing", clients: bill.clients)
-        }
-
-        HStack {
-            SectionTitle(title: "Recent activity")
-            if !snapshot.unassigned.isEmpty {
-                Button("Review \(snapshot.unassigned.count.formatted()) unassigned") { page = .review }
-                    .buttonStyle(PillButtonStyle())
-            }
-        }
-        if snapshot.activity.isEmpty {
-            empty("No agent activity in this period", "Refresh local history or choose another time range.", "clock")
-        } else {
-            activityList(Array(snapshot.activity.prefix(12)), currency: snapshot.currency, compact: true)
-        }
-    }
-
-    private func overviewSummaryParts(_ snapshot: Snapshot) -> [SummarySentence.Part] {
-        var parts: [SummarySentence.Part] = []
-        if snapshot.unassignedFocusMillis > 0 {
-            parts += [.chip(hoursText(String(snapshot.unassignedFocusMillis / 3_600_000)), .amber),
-                      .text("of app time to assign")]
-        }
-        if !snapshot.activity.isEmpty {
-            if !parts.isEmpty { parts.append(.text("·")) }
-            let runs = snapshot.activity.count
-            parts += [.text("Agent activity"), .chip("\(runs) \(runs == 1 ? "group" : "groups")", .neutral)]
-            if let api = snapshot.totals.apiEquivalentUsd {
-                parts += [.text("worth"), .chip(costText(api, currency: "USD"), .green)]
-            }
-        }
-        if !snapshot.unassigned.isEmpty {
-            parts += [.text("·"), .chip("\(snapshot.unassigned.count) to review", .amber)]
-        }
-        return parts
-    }
-
-    private func agentsSection(_ summary: Summary) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            SectionTitle(title: "Agents", note: "Tokens · API value · run time")
-                .padding(.bottom, 6)
-            let providers = ["codex", "claude"] + summary.agents.keys.filter { !["codex", "claude"].contains($0) }.sorted()
-            ForEach(providers, id: \.self) { provider in
-                providerRow(provider, usage: summary.agents[provider], maximum: summary.allTokens)
-                Divider().overlay(Theme.hairline)
-            }
-            if summary.pricedTokens > 0 {
-                Text("Manual-rate estimate: \(costText(summary.estimatedTokenValue, currency: "USD"))")
-                    .font(.caption).foregroundStyle(Theme.secondary).padding(.top, 4)
-            }
-        }
-    }
-
-    private func openRouterActivity(_ account: OpenRouterAccount) -> some View {
-        VStack(alignment: .leading, spacing: 9) {
-            Text("OpenRouter activity").font(.title3.weight(.semibold)).accessibilityAddTraits(.isHeader)
-            if let start = account.start, let end = account.endExclusive {
-                HStack(spacing: 0) {
-                    stat("Reported spend", costText(account.totals.spendUsd, currency: "USD"))
-                    Divider().frame(height: 37)
-                    stat("Requests", account.totals.requests.formatted())
-                    Divider().frame(height: 37)
-                    stat("Tokens", tokensText(account.totals.tokens))
-                }
-                .padding(.vertical, 10)
-                .background(Color(nsColor: .controlBackgroundColor))
-                Text("\(start) to \(end) (end excluded, UTC)")
-                    .font(.caption).foregroundStyle(.secondary)
-                if !account.models.isEmpty {
-                    DisclosureGroup("Usage by model") {
-                        VStack(spacing: 8) {
-                            ForEach(account.models) { row in
-                                HStack {
-                                    Text(row.model)
-                                    Spacer()
-                                    Text("\(row.requests.formatted()) requests · \(tokensText(row.tokens)) tokens")
-                                        .foregroundStyle(.secondary)
-                                    Text(costText(row.spendUsd, currency: "USD"))
-                                        .monospacedDigit().frame(minWidth: 84, alignment: .trailing)
-                                }
-                                .font(.callout)
-                            }
-                        }
-                        .padding(.top, 8)
-                    }
-                }
-            } else {
-                Text("OpenRouter has no synced days in this period.").foregroundStyle(.secondary)
-            }
-            Text("Last synced \(Date(timeIntervalSince1970: account.fetchedAt).formatted(date: .abbreviated, time: .shortened))")
-                .font(.caption).foregroundStyle(.secondary)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func usageSummary(_ summary: Summary, currency: String) -> some View {

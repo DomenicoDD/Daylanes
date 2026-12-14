@@ -1196,7 +1196,7 @@ private struct ReportPDFPreview: NSViewRepresentable {
 
     static let background: NSColor = NSColor(name: nil) { appearance in
         let isDark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-        return NSColor(hex: isDark ? 0x2A2A2E : 0xE6E4E0)
+        return NSColor(hex: isDark ? 0x2A2A2E : 0xE9ECF1)
     }
 
     func makeNSView(context: Context) -> PDFView {
