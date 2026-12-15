@@ -28,9 +28,9 @@ final class TrackerLifecycle: NSObject, NSApplicationDelegate {
     #endif
 
     /// How long quitting waits for the recorder to save its last activity. Saving normally takes well
-    /// under a second; a stuck save (a busy database) must never keep Daylanes, an update, or a Mac
-    /// restart or log out waiting. A block left open is closed by `focus recover` on the next launch.
-    static let quitDeadline: Duration = .seconds(3)
+    /// under a second; a stuck save must never keep Daylanes, an update, or a Mac restart or log out
+    /// waiting. A block left open is closed by `focus recover` on the next launch.
+    static let quitDeadline: TimeInterval = 3
     private var replied = false
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
@@ -39,10 +39,14 @@ final class TrackerLifecycle: NSObject, NSApplicationDelegate {
             await recorder.finish()
             reply(sender)
         }
-        Task {
-            try? await Task.sleep(for: Self.quitDeadline)
-            reply(sender)
+        // The deadline is a run-loop timer, not a task: if quitting was started from code running on the
+        // main actor, no other main-actor task can run until AppKit gets its answer, and the save above
+        // never finishes (0.5.3's Restart to Update hung exactly like that). Timers in the common modes
+        // still fire inside AppKit's wait.
+        let deadline = Timer(timeInterval: Self.quitDeadline, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated { self?.reply(sender) }
         }
+        RunLoop.main.add(deadline, forMode: .common)
         return .terminateLater
     }
 
