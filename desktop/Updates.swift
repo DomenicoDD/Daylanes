@@ -237,7 +237,11 @@ final class UpdateChecker: ObservableObject {
         restarting = true
         do {
             try UpdateInstaller.scheduleSwap(of: app, version: readyVersion)
-            NSApp.terminate(nil)
+            // Quit from the run loop, never from inside this call: it often runs in a main-actor task
+            // (after a download, or from the update dialog), and while that task is still running no
+            // other main-actor work can, so the recorder's final save would never answer AppKit's quit
+            // request. 0.5.3 hung that way and the update never installed.
+            NSApp.perform(#selector(NSApplication.terminate(_:)), with: nil, afterDelay: 0)
         } catch {
             restarting = false
             install = .failed(error.localizedDescription)
