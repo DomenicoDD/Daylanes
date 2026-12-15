@@ -27,12 +27,30 @@ final class TrackerLifecycle: NSObject, NSApplicationDelegate {
     }
     #endif
 
+    /// How long quitting waits for the recorder to save its last activity. Saving normally takes well
+    /// under a second; a stuck save (a busy database) must never keep Daylanes, an update, or a Mac
+    /// restart or log out waiting. A block left open is closed by `focus recover` on the next launch.
+    static let quitDeadline: Duration = .seconds(3)
+    private var replied = false
+
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        replied = false
         Task {
             await recorder.finish()
-            sender.reply(toApplicationShouldTerminate: true)
+            reply(sender)
+        }
+        Task {
+            try? await Task.sleep(for: Self.quitDeadline)
+            reply(sender)
         }
         return .terminateLater
+    }
+
+    /// Answers the pending quit once, whichever of saving or the deadline comes first.
+    private func reply(_ sender: NSApplication) {
+        guard !replied else { return }
+        replied = true
+        sender.reply(toApplicationShouldTerminate: true)
     }
 }
 
