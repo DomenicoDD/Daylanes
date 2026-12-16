@@ -409,6 +409,8 @@ final class LedgerModel: ObservableObject {
     private var warming: Task<Void, Never>?
     private var lastExplicitRefresh = Date.distantPast
     private var togglSessionKey: String?
+    private var backgroundImports: Task<Void, Never>?
+    private var importing = false
 
     var showingSelectedPeriod: Bool {
         guard let snapshot else { return false }
@@ -457,9 +459,48 @@ final class LedgerModel: ObservableObject {
             Task { await self.loadNewLinks() }
         }
         warmPeriods()
+        if backgroundImports == nil {
+            backgroundImports = Task { await self.maintainImports() }
+        }
     }
 
+    /// How often Daylanes reads new Codex, Claude Code and other agent history while it runs.
+    static let importInterval: Duration = .seconds(5 * 60)
+
+    /// Imports local agent history on a schedule. Without it, agent lanes only grew at launch or on
+    /// Refresh, so a Daylanes left open for a day showed no agents for that day. The import only reads
+    /// files that changed, so a run with nothing new takes a fraction of a second. It owns no window,
+    /// so it keeps going with the main window closed.
+    func maintainImports() async {
+        while !Task.isCancelled {
+            do { try await Task.sleep(for: Self.importInterval) } catch { return }
+            await importInBackground()
+        }
+    }
+
+    /// A quiet import: no spinner, no notice, and no error banner, so it never gets in the way of what
+    /// the person is doing. It skips a turn while Refresh or another long action runs.
+    func importInBackground() async {
+        guard busy == nil, !importing else { return }
+        importing = true
+        defer { importing = false }
+        guard let data = try? await Ledger.run(["sync", "--recent-days", "\(Self.backgroundImportDays)"]) else { return }
+        let result = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        guard (result?["events_processed"] as? Int ?? 0) > 0 else { return }
+        _ = try? await Ledger.run(["focus", "assign-agents"])
+        guard busy == nil else { return }
+        try? await loadSelectedPeriod(useCache: false)
+    }
+
+    /// The background import looks back a week: enough for runs that cross midnight or a weekend
+    /// asleep, while Refresh and launch still cover the full window.
+    static let backgroundImportDays = 7
+
     func refresh() async {
+        // Let a background import finish first, so two imports never contend for the ledger.
+        while importing {
+            do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+        }
         await perform("Importing local agent history…") {
             try await self.importUsage()
         }
