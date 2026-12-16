@@ -143,8 +143,9 @@ enum CLI {
                 operation: "assign_agent_apps"),
         Command(words: ["focus", "timeline"], options: [
             "--day": .value("day"), "--week": .flag("week"), "--with-human-time": .flag("with_human_time"),
+            "--first-weekday": .value("first_weekday"),
         ],
-                operation: "get_week", route: { params in
+                operation: "get_week", integers: ["first_weekday"], route: { params in
                     (params["week"] == .bool(true) ? "get_week" : "get_day", params)
                 }),
         Command(words: ["github", "status"], operation: "github_status"),

@@ -382,13 +382,16 @@ def midnight(day, zone):
     return int(datetime.combine(day, time.min, zone).timestamp() * 1000)
 
 
-def timeline(conn, day=None, week=False):
+def timeline(conn, day=None, week=False, first_weekday=2):
+    """first_weekday uses Calendar's numbering: 1 = Sunday, 2 = Monday … 7 = Saturday."""
+    if week and not 1 <= first_weekday <= 7:
+        raise ValueError("first_weekday must be between 1 and 7")
     zone_name = store.setting(conn, "timezone", "UTC")
     zone = store.zone(zone_name)
     day = date.fromisoformat(day) if day else datetime.now(zone).date()
     if week:
-        monday = day - timedelta(days=day.weekday())
-        dates = [monday + timedelta(days=offset) for offset in range(8)]
+        start = day - timedelta(days=(day.weekday() - (first_weekday + 5) % 7) % 7)
+        dates = [start + timedelta(days=offset) for offset in range(8)]
         edges = [midnight(value, zone) for value in dates]
         blocks = timeline_blocks(conn, edges[0], edges[-1])
         runs = conn.execute("SELECT at, millis FROM entries WHERE kind = 'runtime' AND at >= ? AND at < ?",

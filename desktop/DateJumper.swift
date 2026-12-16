@@ -95,7 +95,7 @@ struct DateJumper: View {
 
     // MARK: Weeks
 
-    /// Monday of every week that touches the month.
+    /// The first day of every week that touches the month (Monday or Sunday, as set in macOS).
     private var weeks: [Date] {
         guard let interval = calendar.dateInterval(of: .month, for: month),
               var start = calendar.dateInterval(of: .weekOfYear, for: interval.start)?.start else { return [] }
@@ -291,7 +291,8 @@ private struct HoverCellStyle: ButtonStyle {
     }
 }
 
-/// Monday to Sunday of the day shown, under the Day view's title: one click to any day of that week.
+/// The week of the day shown, under the Day view's title (starting on the first weekday set in macOS): one click to any
+/// day of that week.
 struct WeekStrip: View {
     let selected: Date
     let calendar: Calendar

@@ -313,10 +313,15 @@ struct FocusTimeline: View {
 
     private var zone: TimeZone { TimeZone(identifier: timezone) ?? .current }
 
+    /// Gregorian dates in the ledger's time zone, with the first day of the week and the week numbering set in macOS
+    /// (System Settings › General › Language & Region): Monday and ISO weeks in Europe, Sunday in the US, and so on.
     private var calendar: Calendar {
+        let system = Calendar.autoupdatingCurrent
         var calendar = Calendar(identifier: .gregorian)
+        calendar.locale = system.locale
         calendar.timeZone = zone
-        calendar.firstWeekday = 2
+        calendar.firstWeekday = system.firstWeekday
+        calendar.minimumDaysInFirstWeek = system.minimumDaysInFirstWeek
         return calendar
     }
 
@@ -795,7 +800,7 @@ struct FocusTimeline: View {
         struct Week: Decodable { let days: [DayActivity] }
         do {
             var arguments = ["focus", "timeline", "--day", key]
-            arguments.append(span == .week ? "--week" : "--with-human-time")
+            arguments += span == .week ? ["--week", "--first-weekday", String(calendar.firstWeekday)] : ["--with-human-time"]
             let data = try await Ledger.run(arguments)
             let decoder = JSONDecoder()
             let result = span == .week ? try decoder.decode(Week.self, from: data).days
