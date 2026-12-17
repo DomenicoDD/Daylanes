@@ -41,6 +41,9 @@ struct DateJumper: View {
         }
         .padding(14)
         .frame(width: 318)
+        // A solid card: the default glass popover let the Timeline's coloured blocks show through as blue smudges.
+        .background(Theme.card)
+        .presentationBackground(Theme.card)
         .task(id: monthKey) { await loadHours() }
     }
 
