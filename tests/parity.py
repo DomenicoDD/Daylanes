@@ -102,6 +102,8 @@ SCRIPT = [
     ["focus", "classify", "missing", "--unassign"],
     ["focus", "timeline", "--week", "--day", "2026-11-18"],
     ["focus", "timeline", "--week", "--day", "2026-11-31"],
+    ["focus", "timeline", "--week", "--day", "2026-11-18", "--first-weekday", "1"],
+    ["focus", "timeline", "--week", "--day", "2026-11-22", "--first-weekday", "7"],
     ["github", "set", "Parity Site", "Acme/Site"],
     ["github", "route-pr", "Parity Site", "12"],
     ["github", "route-pr", "Parity Shop", "12"],

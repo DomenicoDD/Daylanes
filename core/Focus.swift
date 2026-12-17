@@ -668,7 +668,7 @@ enum Focus {
         return (cal.component(.weekday, from: date) + 5) % 7
     }
 
-    /// The Monday-to-Sunday week containing `day`, with each day's blocks and agent runtime.
+    /// The week containing `day` (Monday to Sunday unless `firstWeekday` says otherwise), with each day's blocks and agent runtime.
     /// Closed app blocks with no project and not ignored, one row per app and fallback client, largest first.
     /// These are what get_status counts as unassigned_blocks; agent work without a project is a separate list.
     static func unassignedActivity(_ db: Database, since: Int, until: Int, bounds: (String, String), limit: Int) throws -> JSON {
@@ -702,11 +702,14 @@ enum Focus {
         ])
     }
 
-    static func weekTimeline(_ db: Database, day text: String?) throws -> JSON {
+    /// `firstWeekday` uses Calendar's numbering (1 = Sunday, 2 = Monday … 7 = Saturday), so the app can follow the
+    /// first day of the week set in macOS. Monday by default.
+    static func weekTimeline(_ db: Database, day text: String?, firstWeekday: Int = 2) throws -> JSON {
+        guard (1...7).contains(firstWeekday) else { throw EngineError.invalid("first_weekday must be between 1 and 7") }
         let zoneName = try Store.timezoneName(db)
         let zone = try Values.zone(zoneName)
         let day = try text.map { try self.day($0, zone: zone) } ?? today(zone)
-        let back = -weekday(day, zone: zone)
+        let back = -((weekday(day, zone: zone) - (firstWeekday + 5) % 7 + 7) % 7)
         let edges = (0...7).map { midnight(day, offset: back + $0, zone: zone) }
         let blocks = try timelineBlocks(db, since: edges[0], until: edges[7])
         let runs = try db.query("SELECT at, millis FROM entries WHERE kind = 'runtime' AND at >= ? AND at < ?", [edges[0], edges[7]])

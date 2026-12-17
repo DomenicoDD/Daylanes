@@ -155,6 +155,10 @@ class SettingsTests(unittest.TestCase):
             week = focus.timeline(conn, "2026-11-17", week=True)["days"]
             self.assertEqual([day["day"] for day in week], [f"2026-11-{number}" for number in range(16, 23)])
             self.assertEqual([day["blocks"] for day in week], [first["blocks"], second["blocks"]] + [[]] * 5)
+            sunday_first = focus.timeline(conn, "2026-11-17", week=True, first_weekday=1)["days"]
+            self.assertEqual([day["day"] for day in sunday_first], [f"2026-11-{number}" for number in range(15, 22)])
+            saturday_first = focus.timeline(conn, "2026-11-14", week=True, first_weekday=7)["days"]
+            self.assertEqual(saturday_first[0]["day"], "2026-11-14")
             clock_change = focus.timeline(conn, "2026-10-25", week=True)["days"][-1]
             self.assertEqual(clock_change["day_end"] - clock_change["day_start"], 25 * 3_600_000)
 

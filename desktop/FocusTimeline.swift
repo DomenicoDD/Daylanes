@@ -286,6 +286,7 @@ struct FocusTimeline: View {
     @State private var error: String?
     @State private var reloadCount = 0
     @State private var showRules = false
+    @State private var showJumper = false
     @State private var ruleHint: RuleHint?
     @State private var showQuickProject = false
     @State private var assignAfterCreate: [FocusRow] = []
@@ -312,10 +313,15 @@ struct FocusTimeline: View {
 
     private var zone: TimeZone { TimeZone(identifier: timezone) ?? .current }
 
+    /// Gregorian dates in the ledger's time zone, with the first day of the week and the week numbering set in macOS
+    /// (System Settings › General › Language & Region): Monday and ISO weeks in Europe, Sunday in the US, and so on.
     private var calendar: Calendar {
+        let system = Calendar.autoupdatingCurrent
         var calendar = Calendar(identifier: .gregorian)
+        calendar.locale = system.locale
         calendar.timeZone = zone
-        calendar.firstWeekday = 2
+        calendar.firstWeekday = system.firstWeekday
+        calendar.minimumDaysInFirstWeek = system.minimumDaysInFirstWeek
         return calendar
     }
 
@@ -337,7 +343,12 @@ struct FocusTimeline: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 21) {
-            heading
+            VStack(alignment: .leading, spacing: 12) {
+                heading
+                if span == .day {
+                    WeekStrip(selected: date, calendar: calendar) { day in date = min(day, Date()) }
+                }
+            }
             #if TRACKER_GOOGLE_CALENDAR
             ScheduledMeetings(
                 start: periodStart,
@@ -431,16 +442,46 @@ struct FocusTimeline: View {
             HStack(spacing: 8) {
                 Button(span == .week ? "Previous week" : "Previous day", systemImage: "chevron.left") { movePeriod(-1) }
                     .buttonStyle(CircleButtonStyle())
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(title).font(.system(size: 22, weight: .bold)).foregroundStyle(Theme.text)
-                        .lineLimit(1).fixedSize()
-                        .accessibilityAddTraits(.isHeader)
-                    Text(span == .week ? weekRange : date.formatted(zoned(.dateTime.weekday(.abbreviated).day().month(.abbreviated))))
-                        .font(.caption).foregroundStyle(Theme.secondary).lineLimit(1).fixedSize()
+                    .keyboardShortcut(.leftArrow, modifiers: [.command, .option])
+                Button { showJumper.toggle() } label: {
+                    VStack(alignment: .leading, spacing: 1) {
+                        HStack(spacing: 5) {
+                            Text(title).font(.system(size: 22, weight: .bold)).foregroundStyle(Theme.text)
+                                .lineLimit(1).fixedSize()
+                                .accessibilityAddTraits(.isHeader)
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundStyle(Theme.secondary)
+                        }
+                        Text(span == .week ? weekRange : date.formatted(zoned(.dateTime.weekday(.abbreviated).day().month(.abbreviated).year())))
+                            .font(.caption).foregroundStyle(Theme.secondary).lineLimit(1).fixedSize()
+                    }
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(showJumper ? Theme.block : Color.clear,
+                                in: RoundedRectangle(cornerRadius: Theme.blockRadius, style: .continuous))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .keyboardShortcut("j", modifiers: .command)
+                .help("Jump to a day, week or month (⌘J)")
+                .popover(isPresented: $showJumper, arrowEdge: .bottom) {
+                    DateJumper(selected: date, weekMode: span == .week, calendar: calendar,
+                               openDay: { day in
+                                   date = min(day, Date())
+                                   span = .day
+                                   showJumper = false
+                               },
+                               openWeek: { day in
+                                   date = min(day, Date())
+                                   span = .week
+                                   showJumper = false
+                               })
                 }
                 Button(span == .week ? "Next week" : "Next day", systemImage: "chevron.right") { movePeriod(1) }
                     .buttonStyle(CircleButtonStyle())
                     .disabled(periodIsCurrent)
+                    .keyboardShortcut(.rightArrow, modifiers: [.command, .option])
             }
             if loadedRange == rangeKey, !days.isEmpty {
                 StatRow(items: periodStats)
@@ -759,7 +800,7 @@ struct FocusTimeline: View {
         struct Week: Decodable { let days: [DayActivity] }
         do {
             var arguments = ["focus", "timeline", "--day", key]
-            arguments.append(span == .week ? "--week" : "--with-human-time")
+            arguments += span == .week ? ["--week", "--first-weekday", String(calendar.firstWeekday)] : ["--with-human-time"]
             let data = try await Ledger.run(arguments)
             let decoder = JSONDecoder()
             let result = span == .week ? try decoder.decode(Week.self, from: data).days

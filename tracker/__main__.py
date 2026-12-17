@@ -227,6 +227,8 @@ def parser():
     timeline = focus_actions.add_parser("timeline")
     timeline.add_argument("--day")
     timeline.add_argument("--week", action="store_true", help="Show the Monday-to-Sunday week containing the selected day")
+    timeline.add_argument("--first-weekday", type=int, default=2,
+                          help="First day of the week for --week: 1 = Sunday, 2 = Monday (default) … 7 = Saturday")
     focus_actions.add_parser("record", help="Read activity blocks as JSON from stdin")
     focus_actions.add_parser("recover", help=argparse.SUPPRESS)
     preferences = focus_actions.add_parser("config", help="Read tracking preferences and keyword rules")
@@ -412,7 +414,7 @@ def run(conn, args):
             print_json(github.set_pr_route(conn, args.project, args.number, args.remove))
     elif command == "focus":
         if args.action == "timeline":
-            print_json(focus.timeline(conn, args.day, week=args.week))
+            print_json(focus.timeline(conn, args.day, week=args.week, first_weekday=args.first_weekday))
         elif args.action == "record":
             focus.record(conn, json.load(sys.stdin))
         elif args.action == "recover":

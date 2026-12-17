@@ -169,7 +169,8 @@ enum FocusOperations {
         },
         EngineOperation(name: "get_week", summary: "The Monday-to-Sunday week of recorded blocks and agent runtime.",
                         effect: .read) { params, db, _ in
-            try Focus.weekTimeline(db, day: try Params(params).string("day"))
+            let p = Params(params)
+            return try Focus.weekTimeline(db, day: try p.string("day"), firstWeekday: try p.int("first_weekday") ?? 2)
         },
         EngineOperation(name: "github_status", summary: "Whether the GitHub CLI is installed and signed in.", effect: .read) { _, _, _ in
             GitHub.authStatus()
