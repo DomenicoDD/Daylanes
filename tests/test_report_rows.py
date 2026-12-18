@@ -145,6 +145,20 @@ class ReportRowsTests(unittest.TestCase):
             self.assertEqual((expense["amount"], expense["reimbursable"], expense["description"]),
                              ("12.50", True, "Fonts"))
 
+    def test_rows_carry_their_currency(self):
+        with store.database(self.db) as conn:
+            self.seed(conn)
+            billing.save_terms(conn, "client", "Beta", human_rate="100", agent_mode="time", agent_rate="33.33",
+                               currency="USD")
+            result = self.build(conn, projects=["Shop", "Site"])
+            self.assertEqual(result["currency"], "EUR")  # no client filter: the ledger currency
+            self.assertTrue(all(row["currency"] == "USD" for row in self.rows(result, project="Shop")
+                                if row["who"] != "expense"))
+            self.assertTrue(all(row["currency"] == "EUR" for row in self.rows(result, project="Site")
+                                if row["who"] != "expense"))
+            beta = self.build(conn, client="Beta")
+            self.assertEqual((beta["currency"], beta["expense_currency"]), ("USD", "EUR"))
+
     def test_agent_threads_split_at_midnight_and_carry_usage(self):
         with store.database(self.db) as conn:
             self.seed(conn)
@@ -262,7 +276,8 @@ class ReportRowsTests(unittest.TestCase):
             result = self.build(conn)
             self.assert_reconciles(result)
             self.assertEqual(result["adjustments"], [{"client": "Acme", "kind": "monthly_cap",
-                                                      "monthly_cap": "40.00", "amount": "-60.00"}])
+                                                      "monthly_cap": "40.00", "amount": "-60.00",
+                                                      "currency": "EUR"}])
 
     def test_filters_limit_the_entries_before_billing(self):
         with store.database(self.db) as conn:

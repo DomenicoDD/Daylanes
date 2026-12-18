@@ -32,6 +32,7 @@ enum ReportRows {
         var usageAmount: Int?
         var amount: String?
         var reimbursable = false
+        var currency = ""
 
         init(_ entry: Entry, who: String, day: Day) {
             self.who = who
@@ -53,7 +54,7 @@ enum ReportRows {
                 ("tokens_without_api_price", .int(Int64(tokensWithoutAPIPrice))), ("agent_mode", .optional(agentMode)),
                 ("rate", .optional(rate)), ("time_amount", timeAmount.map { .string(PyDecimal.money($0)) } ?? .null),
                 ("usage_amount", usageAmount.map { .string(PyDecimal.money($0)) } ?? .null), ("amount", .optional(amount)),
-                ("reimbursable", .bool(reimbursable)),
+                ("reimbursable", .bool(reimbursable)), ("currency", .string(currency)),
             ])
         }
     }
@@ -341,6 +342,11 @@ enum ReportRows {
             result.append(row)
         }
         result += entries.filter { $0.kind == "expense" }.map { expenseRow($0, zone) }
+        // Each row says its currency: work in its client's, expenses in the ledger currency they were paid in.
+        let ledger = try Store.currency(db)
+        for row in result {
+            row.currency = row.who == "expense" ? ledger : try Billing.clientCurrency(db, stored, row.client)
+        }
         result = result.stableSorted { a, b in
             if a.date != b.date { return pyLess(a.date, b.date) }
             if (a.startedAt ?? 0) != (b.startedAt ?? 0) { return (a.startedAt ?? 0) < (b.startedAt ?? 0) }
@@ -351,10 +357,10 @@ enum ReportRows {
         let adjustments: [JSON] = (summary["clients"].arrayValue ?? []).compactMap { client in
             guard let reduction = client["cap_reduction"].stringValue else { return nil }
             return .object([("client", client["client"]), ("kind", .string("monthly_cap")),
-                            ("monthly_cap", client["monthly_cap"]), ("amount", .string("-" + reduction))])
+                            ("monthly_cap", client["monthly_cap"]), ("amount", .string("-" + reduction)),
+                            ("currency", client["currency"])])
         }
-        // Time and usage amounts are in the client's currency; expenses stay in the ledger currency they were paid in.
-        let ledger = try Store.currency(db)
+        // The envelope currency is the client's when filtered to one; rows and adjustments carry their own.
         let currency = client != nil ? try Billing.clientCurrency(db, stored, client) : ledger
         var output = bounds
         output.set("currency", .string(currency))

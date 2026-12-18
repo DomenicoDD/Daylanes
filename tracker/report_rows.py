@@ -248,11 +248,15 @@ def build(conn, start=None, end=None, period="week", client=None, projects=None)
                 row[key] = store.money(row[key])
         result.append(row)
     result += [expense_row(e, tz, terms) for e in entries if e["kind"] == "expense"]
+    # Each row says its currency: work in its client's, expenses in the ledger currency they were paid in.
+    ledger = bounds["currency"]
+    for row in result:
+        row["currency"] = ledger if row["who"] == "expense" else billing.client_currency(conn, terms, row["client"])
     result.sort(key=lambda row: (row["date"], row["started_at"] or 0, row["who"], row["project"] or "", row["id"]))
     adjustments = [{"client": item["client"], "kind": "monthly_cap", "monthly_cap": item["monthly_cap"],
-                    "amount": "-" + item["cap_reduction"]} for item in summary["clients"] if item["cap_reduction"]]
-    # Time and usage amounts are in the client's currency; expenses stay in the ledger currency they were paid in.
-    ledger = bounds["currency"]
+                    "amount": "-" + item["cap_reduction"], "currency": item["currency"]}
+                   for item in summary["clients"] if item["cap_reduction"]]
+    # The envelope currency is the client's when filtered to one; rows and adjustments carry their own.
     currency = billing.client_currency(conn, terms, client) if client is not None else ledger
     fx = billing.exchange_rate(conn, currency)
     return {
