@@ -647,7 +647,9 @@ struct Dashboard: View {
             PageHeader(title: Page.reports.title, subtitle: headerSubtitle, icon: nil) {
                 pageActions(snapshot)
             }
-            ReportPage(report: reports, snapshot: snapshot, revision: model.revision)
+            ReportPage(report: reports, snapshot: snapshot, revision: model.revision) { client, code in
+                Task { await model.setClientCurrency(client, code) }
+            }
         }
         .padding(.horizontal, 28)
         .padding(.top, 24)
@@ -1104,15 +1106,15 @@ struct Dashboard: View {
                     }
                     ForEach(client.projects) { project in
                         ForEach(project.lines) { line in
-                            billingLine(project.project, line, currency: bill.currency)
+                            billingLine(project.project, line, currency: client.currency ?? bill.currency)
                             Divider()
                         }
                     }
                     if let reduction = client.capReduction {
                         HStack {
-                            Text("Monthly cap on agents\(client.monthlyCap.map { " (\(costText($0, currency: bill.currency)))" } ?? "")")
+                            Text("Monthly cap on agents\(client.monthlyCap.map { " (\(costText($0, currency: client.currency ?? bill.currency)))" } ?? "")")
                             Spacer()
-                            Text("−" + costText(reduction, currency: bill.currency)).monospacedDigit()
+                            Text("−" + costText(reduction, currency: client.currency ?? bill.currency)).monospacedDigit()
                         }
                         .padding(.horizontal, 16).padding(.vertical, 8)
                         Divider()
@@ -1121,7 +1123,7 @@ struct Dashboard: View {
                         HStack {
                             Text("Total").fontWeight(.semibold)
                             Spacer()
-                            Text(costText(client.total, currency: bill.currency)).fontWeight(.semibold).monospacedDigit()
+                            Text(costText(client.total, currency: client.currency ?? bill.currency)).fontWeight(.semibold).monospacedDigit()
                         }
                         .padding(.horizontal, 16).padding(.vertical, 9)
                     }
@@ -1427,15 +1429,10 @@ struct Dashboard: View {
         let existing = (scope == .client ? listing?.client(name) : listing?.project(name)) ?? .empty
         let inherited = client.flatMap { listing?.client($0) } ?? .empty
         return BillingEditor(scope: scope, name: name, client: client, existing: existing, inherited: inherited,
-                             currency: model.snapshot?.currency ?? "EUR") { arguments in
+                             currency: model.snapshot?.currency(for: scope == .client ? name : client) ?? "EUR",
+                             ledgerCurrency: model.snapshot?.currency ?? "EUR") { arguments in
             sheet = nil
-            Task {
-                await model.perform("Saving billing rates…") {
-                    _ = try await Ledger.run(arguments)
-                    try await model.update()
-                    model.notice = "Billing rates saved"
-                }
-            }
+            Task { await model.saveBilling(arguments) }
         }
     }
 

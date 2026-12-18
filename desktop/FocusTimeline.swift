@@ -518,7 +518,11 @@ struct FocusTimeline: View {
             : logged.reduce(0, +) / 1000
         let perAgent = days.flatMap(\.agents).compactMap(\.runtimeMillis).reduce(0, +)
         let agents = (perAgent > 0 ? perAgent : days.compactMap(\.agentRuntimeMillis).reduce(0, +)) / 1000
-        let billable = periodTotals?.billing.flatMap { $0.clients.isEmpty ? nil : costText($0.total, currency: $0.currency) } ?? "—"
+        // One amount per currency when clients are billed in different ones.
+        let billable = periodTotals?.billing.flatMap { bill in
+            bill.clients.isEmpty ? nil
+                : bill.allTotals.map { costText($0.total, currency: $0.currency) }.joined(separator: " + ")
+        } ?? "—"
         let review = days.reduce(0) { $0 + $1.unassignedAppSeconds }
         return [
             .init(label: "You", value: you > 0 ? duration(you) : "—"),

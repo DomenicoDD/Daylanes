@@ -22,6 +22,8 @@ def parser():
     timezone_option.add_argument("--timezone")
     timezone_option.add_argument("--default-timezone", help="Set a timezone only if the ledger has none")
     init.add_argument("--currency")
+    init.add_argument("--change-currency", action="store_true",
+                      help="Allow a new currency once money exists; amounts are relabelled, not converted")
 
     projects = commands.add_parser("project", help="Create or classify projects and map folders")
     project_commands = projects.add_subparsers(dest="action", required=True)
@@ -60,13 +62,15 @@ def parser():
     target = terms.add_mutually_exclusive_group(required=True)
     target.add_argument("--client")
     target.add_argument("--project")
-    terms.add_argument("--human-rate", help="Your hourly rate in the ledger currency")
+    terms.add_argument("--human-rate", help="Your hourly rate in the client's currency")
     terms.add_argument("--agent-mode", choices=("", *billing.MODES), help="How agents are billed")
     terms.add_argument("--agent-rate", help="Hourly rate for agent time")
     terms.add_argument("--markup", help="Multiplier on the API-credit value for usage billing")
     terms.add_argument("--cap", help="Monthly cap on agent charges for a client")
-    fx = bill_commands.add_parser("exchange-rate", help="Ledger currency per US dollar for usage billing")
+    terms.add_argument("--currency", help="Three-letter currency a client is billed in (blank: the ledger currency)")
+    fx = bill_commands.add_parser("exchange-rate", help="Units of a currency per US dollar for usage billing")
     fx.add_argument("rate", help="For example 0.92; blank to clear")
+    fx.add_argument("--currency", help="The currency this rate is for (default: the ledger currency)")
     invoice = bill_commands.add_parser("summary", help="Invoice lines for a period")
     invoice.add_argument("--period", choices=("week", "month"), default="month")
     invoice.add_argument("--start")
@@ -318,8 +322,20 @@ def run(conn, args):
                                      "UNION ALL SELECT 1 FROM rates UNION ALL SELECT 1 FROM model_rates "
                                      "UNION ALL SELECT 1 FROM subscriptions "
                                      "UNION ALL SELECT 1 FROM billing_terms LIMIT 1")
-            if code != current and has_money.fetchone():
-                raise ValueError("Currency is fixed once expenses, rates, or subscriptions exist in this ledger")
+            if code != current and has_money.fetchone() and not args.change_currency:
+                raise ValueError("Currency is fixed once expenses, rates, or subscriptions exist in this ledger. "
+                                 "Pass --change-currency to relabel the amounts without converting them")
+            if code != current:
+                # The USD exchange rate belongs to a currency: park the old one and bring back any saved for the new one.
+                rate = store.setting(conn, "usd_exchange_rate", None)
+                if rate:
+                    store.set_setting(conn, f"usd_exchange_rate.{current}", rate)
+                saved = store.setting(conn, f"usd_exchange_rate.{code}", None)
+                conn.execute("DELETE FROM settings WHERE key = ?", (f"usd_exchange_rate.{code}",))
+                if saved:
+                    store.set_setting(conn, "usd_exchange_rate", saved)
+                else:
+                    conn.execute("DELETE FROM settings WHERE key = 'usd_exchange_rate'")
             store.set_setting(conn, "currency", code)
         print_json({"database": str(args.db), "currency": store.setting(conn, "currency", "EUR"),
                     "timezone": store.setting(conn, "timezone", "UTC")})
@@ -356,9 +372,9 @@ def run(conn, args):
         if args.action == "set":
             scope, name = ("client", args.client) if args.client is not None else ("project", args.project)
             billing.save_terms(conn, scope, name, args.human_rate, args.agent_mode, args.agent_rate,
-                               args.markup, args.cap)
+                               args.markup, args.cap, args.currency)
         elif args.action == "exchange-rate":
-            billing.set_exchange_rate(conn, args.rate)
+            billing.set_exchange_rate(conn, args.rate, args.currency)
         if args.action == "summary":
             _, entries = reports.scope(conn, args.start, args.end, args.period)
             print_json(billing.summary(conn, entries))

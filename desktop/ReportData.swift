@@ -104,7 +104,10 @@ struct ReportData: Equatable, Sendable {
     var start: String
     var endExclusive: String
     var timezone: String
+    /// The client's currency: time and usage amounts are in it.
     var currency: String
+    /// The ledger currency expenses were recorded in; nil from an older engine (same as `currency`).
+    var expenseCurrency: String?
     var usdExchangeRate: Decimal?
     var needsExchangeRate: Bool = false
     var missingHumanRate: Bool = false
@@ -196,7 +199,7 @@ extension ReportAdjustment: Decodable {
 
 extension ReportData: Decodable {
     enum CodingKeys: String, CodingKey {
-        case start, endExclusive, timezone, currency, usdExchangeRate, needsExchangeRate, missingHumanRate
+        case start, endExclusive, timezone, currency, expenseCurrency, usdExchangeRate, needsExchangeRate, missingHumanRate
         case client, projects, rows, adjustments
     }
 
@@ -206,6 +209,7 @@ extension ReportData: Decodable {
         endExclusive = try c.decode(String.self, forKey: .endExclusive)
         timezone = try c.reportValue(String.self, forKey: .timezone, default: "UTC")
         currency = try c.reportValue(String.self, forKey: .currency, default: "EUR")
+        expenseCurrency = try c.decodeIfPresent(String.self, forKey: .expenseCurrency)
         usdExchangeRate = try c.reportDecimal(forKey: .usdExchangeRate)
         needsExchangeRate = try c.reportValue(Bool.self, forKey: .needsExchangeRate, default: false)
         missingHumanRate = try c.reportValue(Bool.self, forKey: .missingHumanRate, default: false)

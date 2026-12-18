@@ -62,6 +62,7 @@ enum CLI {
     static let commands: [Command] = [
         Command(words: ["init"], options: [
             "--timezone": .value("timezone"), "--default-timezone": .value("default_timezone"), "--currency": .value("currency"),
+            "--change-currency": .flag("change_currency"),
         ], exclusive: [["--timezone", "--default-timezone"]], operation: "init_ledger"),
         Command(words: ["project", "add"], positionals: ["name"], options: [
             "--client": .value("client"), "--kind": .value("kind", choices: ["billable", "internal", "personal"]),
@@ -171,8 +172,10 @@ enum CLI {
             "--client": .value("client"), "--project": .value("project"), "--human-rate": .value("human_rate"),
             "--agent-mode": .value("agent_mode", choices: ["", "none", "time", "usage", "hybrid"]),
             "--agent-rate": .value("agent_rate"), "--markup": .value("markup"), "--cap": .value("cap"),
+            "--currency": .value("currency"),
         ], oneOf: [["--client", "--project"]], operation: "set_billing_terms"),
-        Command(words: ["billing", "exchange-rate"], positionals: ["rate"], operation: "set_exchange_rate"),
+        Command(words: ["billing", "exchange-rate"], positionals: ["rate"], options: ["--currency": .value("currency")],
+                operation: "set_exchange_rate"),
         Command(words: ["billing", "summary"], options: [
             "--period": .value("period", choices: ["week", "month"]), "--start": .value("start"), "--end": .value("end"),
         ], operation: "billing_summary", defaults: [("period", .string("month"))]),

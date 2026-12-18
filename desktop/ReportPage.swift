@@ -129,6 +129,10 @@ final class ReportModel: ObservableObject {
     @Published private(set) var rangeError: String?
 
     private(set) var timezone = "UTC"
+    /// Each client's billing currency, from the snapshot.
+    @Published private(set) var currencies: [String: String] = [:]
+    /// Saves a client's currency (client, code); set by the page that owns the ledger.
+    var setCurrency: ((String, String) -> Void)?
     private var projectsByClient: [String: [String]] = [:]
     private var billableClients: Set<String> = []
     private var lastRevision: Int?
@@ -153,6 +157,8 @@ final class ReportModel: ObservableObject {
     /// Called when the page appears and whenever the ledger snapshot reloads.
     func configure(snapshot: Snapshot, revision: Int) {
         timezone = snapshot.timezone
+        let byClient = Dictionary(uniqueKeysWithValues: snapshot.clients.map { ($0, snapshot.currency(for: $0)) })
+        if byClient != currencies { currencies = byClient }
         var byClient: [String: [String]] = [:]
         var billable: Set<String> = []
         for project in snapshot.projects {
@@ -439,12 +445,16 @@ final class ReportModel: ObservableObject {
     /// The document's warnings, in the app's plain words.
     var warningTexts: [String] {
         guard let document = rendering?.document else { return [] }
-        return document.warnings.map { (warning: ReportWarning) -> String in
+        var notes: [String] = []
+        if let (count, code) = document.expensesLeftOut {
+            notes.append("\(count == 1 ? "1 expense is" : "\(count) expenses are") in \(code), so \(count == 1 ? "it is" : "they are") left out of this \(document.header.currency) report.")
+        }
+        return notes + document.warnings.map { (warning: ReportWarning) -> String in
             switch warning {
             case .missingHumanRate:
                 return "Some billable hours have no hourly rate, so they show no amount. Set a rate in the client’s billing."
             case .needsExchangeRate:
-                return "Agent usage shows no amount because no USD exchange rate is set. Set one in Settings → AI costs."
+                return "Agent usage shows no amount because no USD exchange rate is set for \(document.header.currency). Set one in Settings → AI costs."
             case .tokensWithoutPrice(let count):
                 return "\(count.formatted()) tokens have no API price, so the API value leaves them out."
             }
@@ -563,10 +573,14 @@ struct ReportPage: View {
     @ObservedObject var report: ReportModel
     let snapshot: Snapshot
     let revision: Int
+    let setCurrency: (String, String) -> Void
 
     var body: some View {
         content
-            .onAppear { report.configure(snapshot: snapshot, revision: revision) }
+            .onAppear {
+                report.setCurrency = setCurrency
+                report.configure(snapshot: snapshot, revision: revision)
+            }
             .onChange(of: revision) { _, next in report.configure(snapshot: snapshot, revision: next) }
     }
 
@@ -1022,6 +1036,13 @@ private struct ReportPageOptions: View {
 
     var body: some View {
         ReportOptionGroup(title: "Page", key: "page", openByDefault: false) {
+            if !report.client.isEmpty, let current = report.currencies[report.client] {
+                SheetField(label: "Currency", note: report.client) {
+                    SheetMenu(selection: Binding(get: { current }, set: { report.setCurrency?(report.client, $0) }),
+                              groups: Currencies.menuGroups(current: current))
+                        .accessibilityLabel("Currency")
+                }
+            }
             SheetField(label: "Language") {
                 SheetMenu(selection: $report.options.language, groups: ReportChoices.languages)
                     .accessibilityLabel("Language")

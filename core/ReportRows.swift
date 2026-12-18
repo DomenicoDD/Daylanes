@@ -353,8 +353,13 @@ enum ReportRows {
             return .object([("client", client["client"]), ("kind", .string("monthly_cap")),
                             ("monthly_cap", client["monthly_cap"]), ("amount", .string("-" + reduction))])
         }
+        // Time and usage amounts are in the client's currency; expenses stay in the ledger currency they were paid in.
+        let ledger = try Store.currency(db)
+        let currency = client != nil ? try Billing.clientCurrency(db, stored, client) : ledger
         var output = bounds
-        output.set("usd_exchange_rate", summary["usd_exchange_rate"])
+        output.set("currency", .string(currency))
+        output.set("expense_currency", .string(ledger))
+        output.set("usd_exchange_rate", try Billing.exchangeRate(db, currency).map { .string($0.plain) } ?? .null)
         output.set("needs_exchange_rate", summary["needs_exchange_rate"])
         output.set("missing_human_rate", summary["missing_human_rate"])
         output.set("client", .optional(client))

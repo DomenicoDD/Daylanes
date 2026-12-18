@@ -92,7 +92,7 @@ CREATE TABLE IF NOT EXISTS github_pr_routes (
 CREATE TABLE IF NOT EXISTS billing_terms (
     scope TEXT NOT NULL CHECK(scope IN ('client', 'project')), name TEXT NOT NULL,
     human_cents INTEGER, agent_mode TEXT CHECK(agent_mode IS NULL OR agent_mode IN ('none', 'time', 'usage', 'hybrid')),
-    agent_cents INTEGER, usage_markup TEXT, monthly_cap_cents INTEGER,
+    agent_cents INTEGER, usage_markup TEXT, monthly_cap_cents INTEGER, currency TEXT,
     PRIMARY KEY (scope, name)
 );
 CREATE TABLE IF NOT EXISTS appearance (
@@ -266,6 +266,15 @@ def migrate_settings_data(conn):
             conn.execute("BEGIN IMMEDIATE")
             if needs_provider():
                 conn.execute("ALTER TABLE subscriptions ADD COLUMN provider TEXT")
+
+    def needs_currency():
+        return "currency" not in {row["name"] for row in conn.execute("PRAGMA table_info(billing_terms)")}
+
+    if needs_currency():
+        with conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if needs_currency():
+                conn.execute("ALTER TABLE billing_terms ADD COLUMN currency TEXT")
 
 
 def required(value, label):

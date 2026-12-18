@@ -14,6 +14,7 @@ enum Billing {
         var agentCents: Int?
         var usageMarkup: String?
         var capCents: Int?
+        var currency: String?
     }
 
     struct Effective {
@@ -43,7 +44,7 @@ enum Billing {
     }
 
     static func saveTerms(_ db: Database, scope: String, name rawName: String?, humanRate: String?, agentMode: String?,
-                          agentRate: String?, markup: String?, cap: String?) throws {
+                          agentRate: String?, markup: String?, cap: String?, currency: String? = nil) throws {
         guard scope == "client" || scope == "project" else {
             throw EngineError.invalid("Billing terms belong to a client or a project")
         }
@@ -51,6 +52,7 @@ enum Billing {
         if scope == "project" {
             _ = try Store.project(db, name)
             if !blank(cap) { throw EngineError.invalid("The monthly cap is set on the client") }
+            if !blank(currency) { throw EngineError.invalid("The currency is set on the client") }
         } else if !(try Store.clientList(db)).contains(where: { pyEqual($0, name) }) {
             throw EngineError.invalid("Unknown client: \(name)")
         }
@@ -63,28 +65,62 @@ enum Billing {
             blank(agentRate) ? .null : .integer(Int64(try Values.cents(agentRate!))),
             blank(markup) ? .null : .text(try decimalValue(markup!, "The usage markup", 100).description),
             blank(cap) ? .null : .integer(Int64(try Values.cents(cap!))),
+            blank(currency) ? .null : .text(try currencyCode(currency!)),
         ]
         if values.allSatisfy(\.isNull) {
             try db.execute("DELETE FROM billing_terms WHERE scope = ? AND name = ?", [scope, name])
         } else {
-            try db.execute("INSERT OR REPLACE INTO billing_terms VALUES (?, ?, ?, ?, ?, ?, ?)",
+            try db.execute("INSERT OR REPLACE INTO billing_terms VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                            [SQLValue.text(scope), SQLValue.text(name)] + values)
         }
     }
 
-    static func setExchangeRate(_ db: Database, _ value: String?) throws {
+    static func currencyCode(_ value: String) throws -> String {
+        let code = value.pythonStripped.uppercased()
+        guard code.range(of: #"^[A-Z]{3}$"#, options: .regularExpression) != nil else {
+            throw EngineError.invalid("Use a three-letter currency code")
+        }
+        return code
+    }
+
+    /// The setting that holds the USD rate for a currency: the ledger's own, or one per other currency.
+    static func rateKey(_ db: Database, _ currency: String?) throws -> (code: String, key: String) {
+        let ledger = try Store.currency(db)
+        let code = blank(currency) ? ledger : try currencyCode(currency!)
+        return (code, code == ledger ? "usd_exchange_rate" : "usd_exchange_rate.\(code)")
+    }
+
+    static func setExchangeRate(_ db: Database, _ value: String?, currency: String? = nil) throws {
+        let (code, key) = try rateKey(db, currency)
+        if code == "USD" { throw EngineError.invalid("US dollars need no exchange rate") }
         if blank(value) {
-            try db.execute("DELETE FROM settings WHERE key = 'usd_exchange_rate'")
+            try db.execute("DELETE FROM settings WHERE key = ?", [key])
         } else {
-            try Store.setSetting(db, "usd_exchange_rate", try decimalValue(value!, "The exchange rate", 1000).description)
+            try Store.setSetting(db, key, try decimalValue(value!, "The exchange rate", 1000).description)
         }
     }
 
-    /// Ledger currency per US dollar.
-    static func exchangeRate(_ db: Database) throws -> PyDecimal? {
-        if try Store.currency(db) == "USD" { return .one }
-        guard let value = try Store.setting(db, "usd_exchange_rate"), !value.isEmpty else { return nil }
+    /// Units of `currency` (default: the ledger's) per US dollar.
+    static func exchangeRate(_ db: Database, _ currency: String? = nil) throws -> PyDecimal? {
+        let (code, key) = try rateKey(db, currency)
+        if code == "USD" { return .one }
+        guard let value = try Store.setting(db, key), !value.isEmpty else { return nil }
         return PyDecimal(value)
+    }
+
+    static func clientCurrency(_ db: Database, _ terms: StoredTerms, _ client: String?) throws -> String {
+        if let code = client.flatMap({ terms.clients[$0] })?.currency, !code.isEmpty { return code }
+        return try Store.currency(db)
+    }
+
+    /// The saved USD rate of the ledger currency and of every client currency, sorted by code (USD left out).
+    static func exchangeRates(_ db: Database, _ terms: StoredTerms) throws -> JSON {
+        var codes: Set<String> = [try Store.currency(db)]
+        for values in terms.clients.values { if let code = values.currency, !code.isEmpty { codes.insert(code) } }
+        codes.remove("USD")
+        return .array(try codes.sorted().map { code in
+            .object([("currency", .string(code)), ("rate", .optional(try Store.setting(db, try rateKey(db, code).key)))])
+        })
     }
 
     static func storedTerms(_ db: Database) throws -> StoredTerms {
@@ -93,7 +129,7 @@ enum Billing {
             guard let name = row["name"].string else { continue }
             let values = Terms(humanCents: row["human_cents"].int, agentMode: row["agent_mode"].string,
                                agentCents: row["agent_cents"].int, usageMarkup: row["usage_markup"].string,
-                               capCents: row["monthly_cap_cents"].int)
+                               capCents: row["monthly_cap_cents"].int, currency: row["currency"].string)
             if row["scope"].string == "client" {
                 if terms.clients[name] == nil { terms.clientOrder.append(name) }
                 terms.clients[name] = values
@@ -113,6 +149,7 @@ enum Billing {
             ("agent_rate", values.agentCents.map { .string(PyDecimal.money($0)) } ?? .null),
             ("usage_markup", .optional(values.usageMarkup)),
             ("monthly_cap", values.capCents.map { .string(PyDecimal.money($0)) } ?? .null),
+            ("currency", .optional(values.currency)),
         ])
     }
 
@@ -122,6 +159,7 @@ enum Billing {
             ("clients", .array(terms.clientOrder.stableSorted(by: pyLess).map { displayTerms($0, terms.clients[$0]!) })),
             ("projects", .array(terms.projectOrder.stableSorted(by: pyLess).map { displayTerms($0, terms.projects[$0]!) })),
             ("usd_exchange_rate", .optional(try Store.setting(db, "usd_exchange_rate"))),
+            ("usd_exchange_rates", try exchangeRates(db, terms)),
         ])
     }
 
@@ -234,7 +272,8 @@ enum Billing {
         let month: String
     }
 
-    static func capFactors(_ db: Database, _ usage: Ordered<UsageKey, Usage>, _ terms: StoredTerms, _ fx: PyDecimal?,
+    static func capFactors(_ db: Database, _ usage: Ordered<UsageKey, Usage>, _ terms: StoredTerms,
+                           _ rates: (String?) throws -> PyDecimal?,
                            _ catalog: Catalog, _ zone: TimeZone) throws -> [CapKey: PyDecimal] {
         var factors: [CapKey: PyDecimal] = [:]
         var seen = Set<CapKey>()
@@ -246,7 +285,8 @@ enum Billing {
             let monthUsage = collect(try EntryStore.entries(db, since: start, until: end), catalog, zone)
             var total = PyDecimal.zero
             for (other, item) in monthUsage.pairs where pyEqual(other.client, key.client) {
-                let (_, time, usage) = charges(item, effective(terms, client: key.client, project: other.project), fx)
+                let (_, time, usage) = charges(item, effective(terms, client: key.client, project: other.project),
+                                               try rates(key.client))
                 total += orZero(time) + orZero(usage)
             }
             if total.isZero {
@@ -283,10 +323,19 @@ enum Billing {
     /// Invoice lines per client and project for these entries (already limited to a period).
     static func summary(_ db: Database, _ entries: [Entry], _ catalog: Catalog) throws -> JSON {
         let zone = try Store.timezone(db)
+        let ledger = try Store.currency(db)
         let fx = try exchangeRate(db)
         let terms = try storedTerms(db)
+        var known: [String: PyDecimal?] = [:]
+        func rates(_ client: String?) throws -> PyDecimal? {
+            let code = try clientCurrency(db, terms, client)
+            if let found = known[code] { return found }
+            let rate = try exchangeRate(db, code)
+            known[code] = .some(rate)
+            return rate
+        }
         let usage = collect(entries, catalog, zone)
-        let factors = try capFactors(db, usage, terms, fx, catalog, zone)
+        let factors = try capFactors(db, usage, terms, rates, catalog, zone)
 
         var projects = Ordered<ProjectKey, ProjectTotals>()
         for (key, item) in usage.pairs {
@@ -299,7 +348,7 @@ enum Billing {
             row.agentMillis += item.agentMillis
             row.apiUSD += item.apiUSD
             row.unpriced += item.unpricedTokens
-            let (you, time, agentUsage) = charges(item, values, fx)
+            let (you, time, agentUsage) = charges(item, values, try rates(key.client))
             let factor = factors[CapKey(client: key.client, month: key.month)] ?? .one
             if let you { row.you = orZero(row.you) + you }
             if let time { row.time = orZero(row.time) + time }
@@ -364,32 +413,40 @@ enum Billing {
         }
 
         var result: [JSON] = []
-        var grand = PyDecimal.zero
+        var grand: [String: PyDecimal] = [:]
+        var missing = Set<String>()
         for client in clientOrder {
             let projects = clientProjects[client]!
             var subtotal = PyDecimal.zero
             for project in projects { subtotal = subtotal + PyDecimal(project["subtotal"].stringValue!)! }
             let reduction = PyDecimal(centsText(clientReductions[client]!))!
             let net = subtotal - reduction
-            grand += net
+            let code = try clientCurrency(db, terms, client)
+            grand[code] = (grand[code] ?? .zero) + net
+            let usageLines = projects.contains { project in
+                project["lines"].arrayValue!.contains { $0["item"].stringValue == "agent_usage" }
+            }
+            if try rates(client) == nil, usageLines { missing.insert(code) }
             result.append(.object([
-                ("client", .optional(client)), ("projects", .array(projects)), ("monthly_cap", clientCaps[client] ?? .null),
+                ("client", .optional(client)), ("currency", .string(code)), ("projects", .array(projects)),
+                ("monthly_cap", clientCaps[client] ?? .null),
                 ("cap_reduction", reduction.isZero ? .null : .string(reduction.fixedText(2))),
                 ("total", .string(net.fixedText(2))),
             ]))
         }
-        let needsRate = fx == nil && result.contains { client in
-            client["projects"].arrayValue!.contains { project in
-                project["lines"].arrayValue!.contains { $0["item"].stringValue == "agent_usage" }
-            }
-        }
         return .object([
-            ("currency", .string(try Store.currency(db))),
+            ("currency", .string(ledger)),
             ("usd_exchange_rate", fx.map { .string($0.plain) } ?? .null),
-            ("needs_exchange_rate", .bool(needsRate)),
+            ("needs_exchange_rate", .bool(!missing.isEmpty)),
+            // Currencies whose clients bill usage but have no exchange rate saved.
+            ("missing_exchange_rates", .strings(missing.sorted())),
             ("missing_human_rate", .bool(missingRate)),
             ("clients", .array(result)),
-            ("total", .string(grand.fixedText(2))),
+            // What the ledger-currency clients add up to; `totals` has every currency (amounts are never mixed).
+            ("total", .string((grand[ledger] ?? .zero).fixedText(2))),
+            ("totals", .array(grand.keys.sorted().map { code in
+                .object([("currency", .string(code)), ("total", .string(grand[code]!.fixedText(2)))])
+            })),
         ])
     }
 
@@ -404,6 +461,7 @@ enum Billing {
         var threads: Int?
         var agentMode: String?
         var amount: String?
+        var currency = ""
         var lane = 0
 
         var json: JSON {
@@ -413,6 +471,7 @@ enum Billing {
             if let threads { pairs.append(("threads", .int(Int64(threads)))) }
             if let agentMode { pairs.append(("agent_mode", .string(agentMode))) }
             pairs.append(("amount", .optional(amount)))
+            pairs.append(("currency", .string(currency)))
             pairs.append(("lane", .int(Int64(lane))))
             return .object(pairs)
         }
@@ -455,10 +514,12 @@ enum Billing {
             let exact = union(spans)
             let client = clients[project] ?? nil
             let rate = effective(terms, client: client, project: project).humanCents
+            let currency = try clientCurrency(db, terms, client)
             for (start, end) in grouped(spans, humanSpanGap) {
                 let millis = length(clip(exact, start, end))
                 you.append(Block(project: project, client: client, startedAt: start, endedAt: end, billedMillis: millis,
-                                 amount: rate.map { centsText(PyDecimal(millis) / hour * PyDecimal($0)) }))
+                                 amount: rate.map { centsText(PyDecimal(millis) / hour * PyDecimal($0)) },
+                                 currency: currency))
             }
         }
         var ai: [Block] = []
@@ -466,6 +527,7 @@ enum Billing {
             let client = clients[project] ?? nil
             let values = effective(terms, client: client, project: project)
             if values.agentMode == "none" { continue }
+            let currency = try clientCurrency(db, terms, client)
             let busy = byThread.pairs.map { ($0.0, union($0.1)) }
             let everything = busy.flatMap(\.1)
             for (start, end) in grouped(everything, agentSpanGap) {
@@ -474,7 +536,8 @@ enum Billing {
                 let rate = ["time", "hybrid"].contains(values.agentMode) ? values.agentCents : nil
                 ai.append(Block(project: project, client: client, startedAt: start, endedAt: end, billedMillis: millis,
                                 threads: inside.filter { !$0.isEmpty }.count, agentMode: values.agentMode,
-                                amount: rate.map { centsText(PyDecimal(millis) / hour * PyDecimal($0)) }))
+                                amount: rate.map { centsText(PyDecimal(millis) / hour * PyDecimal($0)) },
+                                currency: currency))
             }
         }
         return .object([("you", .array(packed(you).map(\.json))), ("ai", .array(packed(ai).map(\.json)))])
