@@ -858,9 +858,9 @@ struct CoreChecks {
         check(relabelled["currency"].stringValue == "EUR", "--change-currency relabels a ledger that has money")
         _ = try run("billing", "exchange-rate", "0.9")
         _ = try run("init", "--currency", "USD", "--change-currency")
-        check(try JSON.parse(try run("billing", "show"))["usd_exchange_rate"] == .null, "a USD ledger keeps no exchange rate")
+        try check(try JSON.parse(try run("billing", "show"))["usd_exchange_rate"] == .null, "a USD ledger keeps no exchange rate")
         _ = try run("init", "--currency", "EUR", "--change-currency")
-        check(try JSON.parse(try run("billing", "show"))["usd_exchange_rate"].stringValue == "0.9",
+        try check(try JSON.parse(try run("billing", "show"))["usd_exchange_rate"].stringValue == "0.9",
               "switching back restores that currency's exchange rate")
         _ = try run("init", "--currency", "USD", "--change-currency")
 

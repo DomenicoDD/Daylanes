@@ -1075,7 +1075,7 @@ struct Dashboard: View {
         .padding(.bottom, 4)
         if project.kind == "billable", let bill = snapshot.billing {
             let clients = bill.clients.filter { $0.client == project.client }.map { client in
-                BillingSummary.ClientBill(client: client.client, projects: client.projects.filter { $0.project == project.name },
+                BillingSummary.ClientBill(client: client.client, currency: client.currency, projects: client.projects.filter { $0.project == project.name },
                                           monthlyCap: client.monthlyCap, capReduction: nil, total: client.total)
             }.filter { !$0.projects.isEmpty }
             billingSection(bill, title: "Billing", clients: clients, edit: .billing(.project, project.name), showTotals: false)
