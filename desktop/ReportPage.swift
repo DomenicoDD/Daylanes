@@ -157,8 +157,8 @@ final class ReportModel: ObservableObject {
     /// Called when the page appears and whenever the ledger snapshot reloads.
     func configure(snapshot: Snapshot, revision: Int) {
         timezone = snapshot.timezone
-        let byClient = Dictionary(uniqueKeysWithValues: snapshot.clients.map { ($0, snapshot.currency(for: $0)) })
-        if byClient != currencies { currencies = byClient }
+        let clientCurrencies = Dictionary(snapshot.clients.map { ($0, snapshot.currency(for: $0)) }) { first, _ in first }
+        if clientCurrencies != currencies { currencies = clientCurrencies }
         var byClient: [String: [String]] = [:]
         var billable: Set<String> = []
         for project in snapshot.projects {
