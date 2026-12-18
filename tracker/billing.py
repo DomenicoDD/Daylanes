@@ -285,11 +285,13 @@ def summary(conn, entries, catalog=None):
     terms = stored_terms(conn)
     known = {}
 
-    def rates(client):
-        code = client_currency(conn, terms, client)
+    def rate_of(code):
         if code not in known:
             known[code] = exchange_rate(conn, code)
         return known[code]
+
+    def rates(client):
+        return rate_of(client_currency(conn, terms, client))
 
     usage = collect(entries, catalog, tz)
     factors = cap_factors(conn, usage, terms, rates, catalog, tz)
@@ -357,6 +359,16 @@ def summary(conn, entries, catalog=None):
                                                    for line in project["lines"]):
             missing.add(code)
         result.append(client)
+    # The grand total in the ledger currency: each currency's total converted through its USD rate.
+    grand_total = Decimal(0)
+    unconverted = set()
+    for code, amount in sorted(grand.items()):
+        if code == ledger:
+            grand_total += amount
+        elif rate_of(code) is None or fx is None:
+            unconverted.add(code if rate_of(code) is None else ledger)
+        else:
+            grand_total += amount / rate_of(code) * fx
     return {
         "currency": ledger,
         "usd_exchange_rate": format(fx, "f") if fx is not None else None,
@@ -368,6 +380,10 @@ def summary(conn, entries, catalog=None):
         # What the ledger-currency clients add up to; ``totals`` has every currency (amounts are never mixed).
         "total": format(grand.get(ledger, Decimal(0)), ".2f"),
         "totals": [{"currency": code, "total": format(amount, ".2f")} for code, amount in sorted(grand.items())],
+        # Every client's total converted into the ledger currency with the saved exchange rates; null when
+        # a currency in use has no rate (listed in ``missing_conversion_rates``).
+        "grand_total": None if unconverted else cents_text(grand_total * 100),
+        "missing_conversion_rates": sorted(unconverted),
     }
 
 

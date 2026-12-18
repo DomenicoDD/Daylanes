@@ -518,16 +518,25 @@ struct FocusTimeline: View {
             : logged.reduce(0, +) / 1000
         let perAgent = days.flatMap(\.agents).compactMap(\.runtimeMillis).reduce(0, +)
         let agents = (perAgent > 0 ? perAgent : days.compactMap(\.agentRuntimeMillis).reduce(0, +)) / 1000
-        // One amount per currency when clients are billed in different ones.
-        let billable = periodTotals?.billing.flatMap { bill in
-            bill.clients.isEmpty ? nil
-                : bill.allTotals.map { costText($0.total, currency: $0.currency) }.joined(separator: " + ")
-        } ?? "—"
+        // One total in your default currency, converted with your exchange rates; per currency while a rate is missing.
+        let bill = periodTotals?.billing
+        var billable = "—"
+        var billableHelp: String?
+        if let bill, !bill.clients.isEmpty {
+            let parts = bill.allTotals.map { costText($0.total, currency: $0.currency) }.joined(separator: " + ")
+            if let grand = bill.grandTotal {
+                billable = costText(grand, currency: bill.currency)
+                if bill.allTotals.count > 1 { billableHelp = "\(parts), converted to \(bill.currency) with your exchange rates" }
+            } else {
+                billable = parts
+                billableHelp = "Set the exchange rate for \((bill.missingConversionRates ?? []).joined(separator: ", ")) in Settings to see one total in \(bill.currency)"
+            }
+        }
         let review = days.reduce(0) { $0 + $1.unassignedAppSeconds }
         return [
             .init(label: "You", value: you > 0 ? duration(you) : "—"),
             .init(label: "Agents", value: agents > 0 ? duration(agents) : "—"),
-            .init(label: "Billable", value: billable),
+            .init(label: "Billable", value: billable, help: billableHelp),
             .init(label: "To assign", value: review > 0 ? duration(review) : "—", highlighted: review > 0),
         ]
     }

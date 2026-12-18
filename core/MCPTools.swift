@@ -163,7 +163,7 @@ enum MCPTools {
 
         // Billing
         MCPTool(name: "billing_summary", title: "Invoice lines",
-                description: "What to invoice per client and project for a period: your time, agent time and agent usage with rates, the monthly cap reduction and totals. Each client carries its own currency; `totals` has one total per currency (amounts in different currencies are never added). Amounts are final; do not recompute them from rows.",
+                description: "What to invoice per client and project for a period: your time, agent time and agent usage with rates, the monthly cap reduction and totals. Each client carries its own currency; `totals` has one total per currency, and `grand_total` converts them all into the ledger currency with the saved exchange rates (null while a rate is missing). Amounts are final; do not recompute them from rows.",
                 properties: range(), operation: "billing_summary", toolset: "billing"),
         MCPTool(name: "get_billing_terms", title: "Rates and billing modes",
                 description: "The hourly rate, agent billing mode, agent rate, usage markup, monthly cap and currency of each client and project, and the USD exchange rate of each currency used for usage billing.",

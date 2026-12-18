@@ -690,7 +690,7 @@ struct TrackerSettings: View {
                 ForEach(rates, id: \.currency) { rate in
                     exchangeRateRow(rate.currency, saved: rate.rate ?? "")
                 }
-                Text("Usage billing charges the API-credit value of agent tokens, which OpenRouter prices in USD. Daylanes converts it into each client's currency with these rates.")
+                Text("Usage billing charges the API-credit value of agent tokens, which OpenRouter prices in USD. Daylanes converts it into each client's currency with these rates, and uses them to add every client's total into one total in your default currency.")
                     .foregroundStyle(.secondary)
             }
         }

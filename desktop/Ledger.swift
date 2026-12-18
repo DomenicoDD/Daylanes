@@ -211,6 +211,10 @@ struct BillingSummary: Decodable {
     let total: String
     let totals: [CurrencyTotal]?
     let missingExchangeRates: [String]?
+    /// Every client's total converted into the ledger currency; nil while a currency in use has no exchange rate.
+    let grandTotal: String?
+    /// The currencies whose exchange rate is missing for `grandTotal`.
+    let missingConversionRates: [String]?
 
     struct CurrencyTotal: Decodable, Hashable {
         let currency: String

@@ -327,13 +327,13 @@ enum Billing {
         let fx = try exchangeRate(db)
         let terms = try storedTerms(db)
         var known: [String: PyDecimal?] = [:]
-        func rates(_ client: String?) throws -> PyDecimal? {
-            let code = try clientCurrency(db, terms, client)
+        func rateOf(_ code: String) throws -> PyDecimal? {
             if let found = known[code] { return found }
             let rate = try exchangeRate(db, code)
             known[code] = .some(rate)
             return rate
         }
+        func rates(_ client: String?) throws -> PyDecimal? { try rateOf(try clientCurrency(db, terms, client)) }
         let usage = collect(entries, catalog, zone)
         let factors = try capFactors(db, usage, terms, rates, catalog, zone)
 
@@ -434,6 +434,19 @@ enum Billing {
                 ("total", .string(net.fixedText(2))),
             ]))
         }
+        // The grand total in the ledger currency: each currency's total converted through its USD rate.
+        var grandTotal = PyDecimal.zero
+        var unconverted = Set<String>()
+        for code in grand.keys.sorted() {
+            let amount = grand[code]!
+            if code == ledger {
+                grandTotal += amount
+            } else if let rate = try rateOf(code), let fx {
+                grandTotal += amount / rate * fx
+            } else {
+                unconverted.insert(try rateOf(code) == nil ? code : ledger)
+            }
+        }
         return .object([
             ("currency", .string(ledger)),
             ("usd_exchange_rate", fx.map { .string($0.plain) } ?? .null),
@@ -447,6 +460,10 @@ enum Billing {
             ("totals", .array(grand.keys.sorted().map { code in
                 .object([("currency", .string(code)), ("total", .string(grand[code]!.fixedText(2)))])
             })),
+            // Every client's total converted into the ledger currency with the saved exchange rates; null when
+            // a currency in use has no rate (listed in `missing_conversion_rates`).
+            ("grand_total", unconverted.isEmpty ? .string(centsText(grandTotal * PyDecimal(100))) : .null),
+            ("missing_conversion_rates", .strings(unconverted.sorted())),
         ])
     }
 

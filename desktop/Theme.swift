@@ -243,6 +243,8 @@ struct StatRow: View {
         let label: String
         let value: String
         var highlighted = false
+        /// Shown on hover, such as how a total was put together.
+        var help: String? = nil
         var id: String { label }
     }
 
@@ -271,6 +273,7 @@ struct StatRow: View {
                 .padding(.horizontal, 16)
                 .overlay(alignment: .leading) { Rectangle().fill(Theme.hairline).frame(width: 1) }
                 .accessibilityElement(children: .combine)
+                .help(item.help ?? "")
             }
         }
     }

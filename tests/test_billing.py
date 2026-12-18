@@ -96,6 +96,13 @@ class BillingTests(unittest.TestCase):
             self.assertEqual(result["totals"], [{"currency": "EUR", "total": "50.00"},
                                                 {"currency": "USD", "total": "300.00"}])
             self.assertEqual(result["total"], "50.00")  # only what is in the ledger currency
+            self.assertIsNone(result["grand_total"])  # no EUR rate yet to convert the USD client
+            self.assertEqual(result["missing_conversion_rates"], ["EUR"])
+            billing.set_exchange_rate(conn, "0.9")
+            result = billing.summary(conn, self.entries(conn), FlatCatalog())
+            self.assertEqual(result["grand_total"], "320.00")  # 50 EUR + 300 USD × 0.9
+            self.assertEqual(result["missing_conversion_rates"], [])
+            billing.set_exchange_rate(conn, "")
             spans = billing.day_spans(conn, self.entries(conn))
             self.assertEqual({(span["project"], span["currency"]) for span in spans["you"]},
                              {("Site", "USD"), ("App", "USD"), ("Shop", "EUR")})
@@ -112,6 +119,8 @@ class BillingTests(unittest.TestCase):
             result = billing.summary(conn, self.entries(conn), FlatCatalog())
             acme = next(item for item in result["clients"] if item["client"] == "Acme")
             self.assertEqual(acme["total"], "96.00")  # 120 USD × 0.8
+            # 96 CHF → USD at 0.8 → EUR at 0.9 = 108.00, plus Globex's 50 EUR.
+            self.assertEqual(result["grand_total"], "158.00")
             with self.assertRaises(ValueError):
                 billing.set_exchange_rate(conn, "1", "USD")
 
