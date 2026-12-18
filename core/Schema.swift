@@ -92,7 +92,7 @@ CREATE TABLE IF NOT EXISTS github_pr_routes (
 CREATE TABLE IF NOT EXISTS billing_terms (
     scope TEXT NOT NULL CHECK(scope IN ('client', 'project')), name TEXT NOT NULL,
     human_cents INTEGER, agent_mode TEXT CHECK(agent_mode IS NULL OR agent_mode IN ('none', 'time', 'usage', 'hybrid')),
-    agent_cents INTEGER, usage_markup TEXT, monthly_cap_cents INTEGER,
+    agent_cents INTEGER, usage_markup TEXT, monthly_cap_cents INTEGER, currency TEXT,
     PRIMARY KEY (scope, name)
 );
 CREATE TABLE IF NOT EXISTS appearance (
@@ -255,10 +255,18 @@ CREATE TABLE IF NOT EXISTS agent_connections (
     }
 
     static func migrateSettingsData(_ db: Database) throws {
-        guard try !columns(db, "subscriptions").contains("provider") else { return }
-        try db.transaction {
-            if try !columns(db, "subscriptions").contains("provider") {
-                try db.execute("ALTER TABLE subscriptions ADD COLUMN provider TEXT")
+        if try !columns(db, "subscriptions").contains("provider") {
+            try db.transaction {
+                if try !columns(db, "subscriptions").contains("provider") {
+                    try db.execute("ALTER TABLE subscriptions ADD COLUMN provider TEXT")
+                }
+            }
+        }
+        if try !columns(db, "billing_terms").contains("currency") {
+            try db.transaction {
+                if try !columns(db, "billing_terms").contains("currency") {
+                    try db.execute("ALTER TABLE billing_terms ADD COLUMN currency TEXT")
+                }
             }
         }
     }

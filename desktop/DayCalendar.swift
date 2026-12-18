@@ -52,10 +52,12 @@ struct BillingSpan: Decodable, Identifiable {
     let threads: Int?
     let agentMode: String?
     let amount: String?
+    /// The client's currency; nil from an older engine (use the ledger currency).
+    let currency: String?
     let lane: Int
 
     enum CodingKeys: String, CodingKey {
-        case project, client, threads, amount, lane
+        case project, client, threads, amount, currency, lane
         case startedAt = "started_at", endedAt = "ended_at", billedMillis = "billed_millis", agentMode = "agent_mode"
     }
 
@@ -382,8 +384,14 @@ struct DayCalendar: View {
     /// so overlapping blocks sit side by side like parallel agent threads.
     private func billingColumn(id: String, title: String, spans: [BillingSpan], agents: Bool, currency: String) -> Column {
         let seconds = spans.reduce(0.0) { $0 + $1.billedMillis } / 1000
-        let amounts = spans.compactMap { Decimal(string: $0.amount ?? "", locale: Locale(identifier: "en_US_POSIX")) }
-        let money: String? = amounts.isEmpty ? nil : amounts.reduce(0, +).formatted(.currency(code: currency))
+        // One sum per currency: clients billed in different currencies are never added together.
+        var sums: [String: Decimal] = [:]
+        for span in spans {
+            guard let amount = Decimal(string: span.amount ?? "", locale: Locale(identifier: "en_US_POSIX")) else { continue }
+            sums[span.currency ?? currency, default: 0] += amount
+        }
+        let money: String? = sums.isEmpty ? nil
+            : sums.keys.sorted().map { sums[$0]!.formatted(.currency(code: $0)) }.joined(separator: " + ")
         let subtitle = spans.isEmpty ? (agents ? "Agents not billed" : "Nothing billable")
             : [duration(seconds), money ?? "no rate set"].joined(separator: " · ")
         return Column(id: id, title: title, subtitle: subtitle, lanes: (spans.map(\.lane).max() ?? 0) + 1,
@@ -746,7 +754,7 @@ struct DayCalendar: View {
             case let .billing(span, agents):
                 let window = (item.end - item.start) / 1000
                 let billed = span.billedMillis / 1000
-                let money = span.amount.map { costText($0, currency: editing.currency) } ?? "no rate set"
+                let money = span.amount.map { costText($0, currency: span.currency ?? editing.currency) } ?? "no rate set"
                 let threads = span.threads ?? 1
                 details(title: span.project, lines: [
                     "\(timeText(item.start))–\(timeText(item.end))",
@@ -835,7 +843,7 @@ struct DayCalendar: View {
         case let .billing(span, _):
             let tint = ProjectColor.color(for: span.project)
             let money: String? = if case let .timeline(editing) = scope {
-                span.amount.map { costText($0, currency: editing.currency) }
+                span.amount.map { costText($0, currency: span.currency ?? editing.currency) }
             } else { nil }
             return Appearance(title: span.project,
                               subtitle: [duration(span.billedMillis / 1000), money].compactMap { $0 }.joined(separator: " · "),

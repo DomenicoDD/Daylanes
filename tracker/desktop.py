@@ -200,7 +200,7 @@ def export_csv(conn, start=None, end=None, period="week", project=None, client=N
                 "date": bounds["start"], "client": spreadsheet_text(item["client"]),
                 "project": spreadsheet_text(name), "type": "invoice",
                 "activity": INVOICE_ITEMS.get(line["item"], "Monthly cap on agents"),
-                "hours": line.get("hours") or "", "currency": bounds["currency"],
+                "hours": line.get("hours") or "", "currency": item["currency"],
                 "api_equivalent_usd": line.get("api_usd") or "", "bill_rate": line.get("rate") or "",
                 "bill_markup": line.get("markup") or "", "bill_amount": line.get("amount") or "",
             }
