@@ -33,7 +33,7 @@ enum ReportOperations {
         EngineOperation(name: "refresh_exchange_rates", summary: "Download the day's reference exchange rates per US dollar.",
                         effect: .external) { params, db, _ in
             try Billing.refreshRates(db, ifStale: try Params(params).bool("if_stale"),
-                                     now: ReportOperations.now().floorDividedBy1000)
+                                     now: Int((Double(ReportOperations.now()) / 1000).rounded(.down)))
         },
         EngineOperation(name: "billing_summary", summary: "Invoice lines for a period.", effect: .read) { params, db, _ in
             let (start, end, period) = try period(Params(params), "month")
