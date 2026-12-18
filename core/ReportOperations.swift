@@ -30,6 +30,11 @@ enum ReportOperations {
             try Billing.setExchangeRate(db, try p.string("rate"), currency: try p.string("currency"))
             return try Billing.termsListing(db)
         },
+        EngineOperation(name: "refresh_exchange_rates", summary: "Download the day's reference exchange rates per US dollar.",
+                        effect: .external) { params, db, _ in
+            try Billing.refreshRates(db, ifStale: try Params(params).bool("if_stale"),
+                                     now: ReportOperations.now().floorDividedBy1000)
+        },
         EngineOperation(name: "billing_summary", summary: "Invoice lines for a period.", effect: .read) { params, db, _ in
             let (start, end, period) = try period(Params(params), "month")
             let (_, entries) = try EntryStore.scope(db, start: start, end: end, period: period)

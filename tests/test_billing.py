@@ -115,7 +115,8 @@ class BillingTests(unittest.TestCase):
             self.assertEqual(billing.exchange_rate(conn, "CHF"), Decimal("0.8"))
             self.assertEqual(billing.exchange_rate(conn), Decimal("0.9"))
             self.assertEqual(billing.terms_listing(conn)["usd_exchange_rates"],
-                             [{"currency": "CHF", "rate": "0.8"}, {"currency": "EUR", "rate": "0.9"}])
+                             [{"currency": "CHF", "rate": "0.8", "auto_rate": None, "auto_date": None},
+                              {"currency": "EUR", "rate": "0.9", "auto_rate": None, "auto_date": None}])
             result = billing.summary(conn, self.entries(conn), FlatCatalog())
             acme = next(item for item in result["clients"] if item["client"] == "Acme")
             self.assertEqual(acme["total"], "96.00")  # 120 USD × 0.8
@@ -284,3 +285,59 @@ class CurrencyChangeTests(unittest.TestCase):
             self.run_cli(db, "init", "--currency", "EUR", "--change-currency")
             self.assertEqual(self.run_cli(db, "billing", "show")[1]["usd_exchange_rate"], "0.9")
             self.assertEqual(self.run_cli(db, "subscription", "list")[1]["monthly_total"], "20.00")
+
+
+class DailyRatesTests(unittest.TestCase):
+    V2 = b'[{"date": "2026-12-17", "base": "USD", "quote": "EUR", "rate": 0.9213},' \
+         b' {"date": "2026-12-17", "base": "USD", "quote": "JPY", "rate": 151},' \
+         b' {"date": "2026-12-17", "base": "USD", "quote": "IDR", "rate": 16234.5},' \
+         b' {"date": "2026-12-17", "base": "USD", "quote": "bad", "rate": 1}]'
+
+    def test_parse_rates_reads_v2_rows_and_v1_objects(self):
+        rates, day = billing.parse_rates(self.V2)
+        self.assertEqual(rates, {"EUR": "0.9213", "IDR": "16234.5", "JPY": "151"})
+        self.assertEqual(day, "2026-12-17")
+        rates, day = billing.parse_rates(b'{"amount": 1.0, "base": "USD", "date": "2026-12-16", "rates": {"GBP": 0.79}}')
+        self.assertEqual((rates, day), ({"GBP": "0.79"}, "2026-12-16"))
+        with self.assertRaises(ValueError):
+            billing.parse_rates(b"[]")
+
+    def test_refresh_rates_and_manual_override(self):
+        import os
+        import threading
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        body = self.V2
+        paths = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                paths.append(self.path)
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        old = os.environ.get("TRACKER_HTTP_ROOT")
+        os.environ["TRACKER_HTTP_ROOT"] = f"http://127.0.0.1:{server.server_port}"
+        self.addCleanup(lambda: os.environ.pop("TRACKER_HTTP_ROOT") if old is None
+                        else os.environ.__setitem__("TRACKER_HTTP_ROOT", old))
+        with tempfile.TemporaryDirectory() as tmp, store.database(Path(tmp) / "ledger.sqlite3") as conn:
+            self.assertIsNone(billing.exchange_rate(conn))  # EUR ledger, nothing downloaded yet
+            result = billing.refresh_rates(conn)
+            self.assertEqual((result["currencies"], result["date"], result["refreshed"]), (3, "2026-12-17", True))
+            self.assertEqual(paths, ["/v2/rates?base=USD"])
+            self.assertEqual(billing.exchange_rate(conn), Decimal("0.9213"))
+            self.assertEqual(billing.exchange_rate(conn, "JPY"), Decimal("151"))
+            self.assertFalse(billing.refresh_rates(conn, if_stale=True)["refreshed"])
+            self.assertEqual(len(paths), 1)
+            billing.set_exchange_rate(conn, "0.95")  # typed in by hand: wins over the daily rate
+            self.assertEqual(billing.exchange_rate(conn), Decimal("0.95"))
+            [eur] = billing.terms_listing(conn)["usd_exchange_rates"]
+            self.assertEqual(eur, {"currency": "EUR", "rate": "0.95", "auto_rate": "0.9213", "auto_date": "2026-12-17"})
+            billing.set_exchange_rate(conn, "")
+            self.assertEqual(billing.exchange_rate(conn), Decimal("0.9213"))

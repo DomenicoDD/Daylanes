@@ -7,6 +7,12 @@ enum Billing {
     static let agentSpanGap = 20 * 60 * 1000
     static let laneClearance = 20 * 60 * 1000
     static let hour = PyDecimal(3_600_000)
+    static let rateMaximum = 1_000_000
+    /// Daily reference rates per US dollar (ECB and other central banks), free and without a key.
+    static let ratesURL = "https://api.frankfurter.dev/v2/rates?base=USD"
+    static let ratesLimit = 1024 * 1024
+    static let ratesMaxAge = 6 * 3600
+    static let autoRatesKey = "usd_exchange_rates_auto"
 
     struct Terms {
         var humanCents: Int?
@@ -96,16 +102,85 @@ enum Billing {
         if blank(value) {
             try db.execute("DELETE FROM settings WHERE key = ?", [key])
         } else {
-            try Store.setSetting(db, key, try decimalValue(value!, "The exchange rate", 1000).description)
+            try Store.setSetting(db, key, try decimalValue(value!, "The exchange rate", rateMaximum).description)
         }
     }
 
-    /// Units of `currency` (default: the ledger's) per US dollar.
+    /// The daily reference rates last downloaded (`refreshRates`): {"fetched_at", "date", "rates": {code: text}}.
+    static func autoRates(_ db: Database) throws -> JSON {
+        let cached = (try? JSON.parse(try Store.setting(db, autoRatesKey) ?? "{}")) ?? .null
+        guard cached.pairs != nil, cached["rates"].pairs != nil else { return .object([("rates", .object([]))]) }
+        return cached
+    }
+
+    /// Units of `currency` (default: the ledger's) per US dollar. A rate typed in by hand wins; otherwise the
+    /// day's downloaded reference rate is used.
     static func exchangeRate(_ db: Database, _ currency: String? = nil) throws -> PyDecimal? {
         let (code, key) = try rateKey(db, currency)
         if code == "USD" { return .one }
-        guard let value = try Store.setting(db, key), !value.isEmpty else { return nil }
+        if let value = try Store.setting(db, key), !value.isEmpty { return PyDecimal(value) }
+        guard let value = try autoRates(db)["rates"][code].stringValue, !value.isEmpty else { return nil }
         return PyDecimal(value)
+    }
+
+    private struct RatesProblem: Error { let message: String }
+
+    /// Rates per US dollar from a Frankfurter answer: v2 rows ({"quote", "rate"}) or a v1 {"rates": {...}} object.
+    static func parseRates(_ body: Data) throws -> (rates: [(String, String)], date: String?) {
+        guard let data = try? JSON.parse(bytes: [UInt8](body), decimalFloats: true) else {
+            throw RatesProblem(message: "Invalid rates")
+        }
+        var pairs: [(String?, JSON)] = []
+        var day: String?
+        if let fields = data.pairs, let rates = data["rates"].pairs, fields.first(where: { $0.0 == "rates" }) != nil {
+            pairs = rates.map { ($0.0, $0.1) }
+            day = data["date"].stringValue
+        } else if let rows = data.arrayValue {
+            for row in rows where row.pairs != nil {
+                pairs.append((row["quote"].stringValue, row["rate"]))
+            }
+            day = rows.compactMap { $0.pairs != nil ? $0["date"].stringValue : nil }.sorted().last
+        } else {
+            throw RatesProblem(message: "Invalid rates")
+        }
+        var rates: [String: String] = [:]
+        for (code, value) in pairs {
+            guard let code, fullMatch("[A-Z]{3}", code), code != "USD" else { continue }
+            let text: String
+            if let decimal = value.decimalText { text = decimal } else if case let .int(number) = value { text = String(number) } else { continue }
+            guard let rate = PyDecimal(text), PyDecimal.zero < rate, rate <= PyDecimal(rateMaximum) else { continue }
+            rates[code] = rate.description
+        }
+        if rates.isEmpty { throw RatesProblem(message: "No exchange rates found") }
+        return (rates.keys.sorted().map { ($0, rates[$0]!) }, day)
+    }
+
+    /// Downloads the day's reference rates (Frankfurter: ECB and other central banks), at most every six hours.
+    static func refreshRates(_ db: Database, ifStale: Bool, now: Int) throws -> JSON {
+        let previous = try autoRates(db)
+        let fetched = previous["fetched_at"].intValue ?? 0
+        if ifStale, (0..<ratesMaxAge).contains(now - fetched) {
+            return .object([("currencies", .int(Int64(previous["rates"].pairs?.count ?? 0))),
+                            ("date", previous["date"].stringValue.map { .string($0) } ?? .null),
+                            ("fetched_at", .int(Int64(fetched))), ("refreshed", .bool(false))])
+        }
+        let parsed: (rates: [(String, String)], date: String?)
+        do {
+            let response = try HTTP.send(ratesURL, headers: ["Accept": "application/json"], timeout: 8,
+                                         limit: ratesLimit, redirects: true)
+            parsed = try parseRates(response.body)
+        } catch HTTP.Failure.tooLarge {
+            throw EngineError.invalid("Could not refresh exchange rates: Response exceeds the size limit")
+        } catch let failure as HTTP.Failure {
+            throw EngineError.invalid("Could not refresh exchange rates: \(failure.pythonText)")
+        } catch let problem as RatesProblem {
+            throw EngineError.invalid("Could not refresh exchange rates: \(problem.message)")
+        }
+        let cache = JSON.object([("fetched_at", .int(Int64(now))), ("date", .optional(parsed.date)),
+                                 ("rates", .object(parsed.rates.map { ($0.0, .string($0.1)) }))])
+        try Store.setSetting(db, autoRatesKey, cache.pythonText(indent: nil, ensureASCII: true))
+        return .object([("currencies", .int(Int64(parsed.rates.count))), ("date", .optional(parsed.date)),
+                        ("fetched_at", .int(Int64(now))), ("refreshed", .bool(true))])
     }
 
     static func clientCurrency(_ db: Database, _ terms: StoredTerms, _ client: String?) throws -> String {
@@ -118,8 +193,11 @@ enum Billing {
         var codes: Set<String> = [try Store.currency(db)]
         for values in terms.clients.values { if let code = values.currency, !code.isEmpty { codes.insert(code) } }
         codes.remove("USD")
+        let automatic = try autoRates(db)
         return .array(try codes.sorted().map { code in
-            .object([("currency", .string(code)), ("rate", .optional(try Store.setting(db, try rateKey(db, code).key)))])
+            .object([("currency", .string(code)), ("rate", .optional(try Store.setting(db, try rateKey(db, code).key))),
+                     ("auto_rate", .optional(automatic["rates"][code].stringValue)),
+                     ("auto_date", .optional(automatic["date"].stringValue))])
         })
     }
 

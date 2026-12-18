@@ -293,7 +293,20 @@ DESKTOP_SCRIPT = [
 WEB = {**NOW, "TRACKER_HTTP_ROOT": "{http}", "NO_PROXY": "127.0.0.1,localhost", "no_proxy": "127.0.0.1,localhost",
        "OPENROUTER_MANAGEMENT_KEY": ""}
 IMPORT = ["--source", "42", "--project", "Parity Shop", "--start", "2026-11-02", "--end", "2026-11-09"]
+RATES_ROWS = json.dumps([
+    {"date": "2026-11-20", "base": "USD", "quote": "EUR", "rate": 0.9213},
+    {"date": "2026-11-20", "base": "USD", "quote": "JPY", "rate": 151},
+    {"date": "2026-11-20", "base": "USD", "quote": "IDR", "rate": 16234.5},
+    {"date": "2026-11-20", "base": "USD", "quote": "usd", "rate": 1},
+    {"date": "2026-11-20", "base": "USD", "quote": "CHF", "rate": -1},
+])
 NETWORK_SCRIPT = [
+    (["billing", "refresh-rates"], None, {**WEB, "@models": "500"}),
+    (["billing", "refresh-rates"], None, {**WEB, "@models": "list"}),
+    (["billing", "refresh-rates"], None, {**WEB, "@models": "v1"}),
+    (["billing", "refresh-rates"], None, WEB),
+    (["billing", "refresh-rates", "--if-stale"], None, {**WEB, "@models": "500"}),
+    ["billing", "show"],
     (["refresh-prices", "--if-stale"], None, {**WEB, "@models": "500"}),
     (["refresh-prices"], None, {**WEB, "@models": "nodata"}),
     (["refresh-prices"], None, {**WEB, "@models": "list"}),
@@ -432,6 +445,8 @@ class Fixtures(BaseHTTPRequestHandler):
         url = urlsplit(self.path)
         if url.path in ("/api/v1/models", "/api/v1/models-moved"):
             return self.models(url.path)
+        if url.path == "/v2/rates":
+            return self.rates()
         if url.path == "/api/v1/activity":
             return self.activity(auth.removeprefix("Bearer "))
         token = base64.b64decode(auth.removeprefix("Basic ")).decode().removesuffix(":api_token") if auth else ""
@@ -445,6 +460,11 @@ class Fixtures(BaseHTTPRequestHandler):
                      "notlist": (200, '{"data": {}}'), "empty": (200, '{"data": [{"id": "a/b", "pricing": {}}]}'),
                      "big": (200, b" " * (8 * 1024 * 1024 + 1))}
         return self.reply(*responses.get(scenario, (200, CATALOG_ROWS)))
+
+    def rates(self):
+        responses = {"500": (500, "{}"), "list": (200, "[]"),
+                     "v1": (200, '{"amount": 1.0, "base": "USD", "date": "2026-11-19", "rates": {"GBP": 0.7912}}')}
+        return self.reply(*responses.get(self.server.scenario, (200, RATES_ROWS)))
 
     def activity(self, key):
         responses = {"denied-key": (403, "{}"), "error-key": (500, "{}"), "redirect-key": (302, ""),

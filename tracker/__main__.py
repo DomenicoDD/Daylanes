@@ -71,6 +71,8 @@ def parser():
     fx = bill_commands.add_parser("exchange-rate", help="Units of a currency per US dollar for usage billing")
     fx.add_argument("rate", help="For example 0.92; blank to clear")
     fx.add_argument("--currency", help="The currency this rate is for (default: the ledger currency)")
+    daily = bill_commands.add_parser("refresh-rates", help="Download the day's reference exchange rates per US dollar")
+    daily.add_argument("--if-stale", action="store_true", help="Only when the last download is over six hours old")
     invoice = bill_commands.add_parser("summary", help="Invoice lines for a period")
     invoice.add_argument("--period", choices=("week", "month"), default="month")
     invoice.add_argument("--start")
@@ -375,6 +377,9 @@ def run(conn, args):
                                args.markup, args.cap, args.currency)
         elif args.action == "exchange-rate":
             billing.set_exchange_rate(conn, args.rate, args.currency)
+        elif args.action == "refresh-rates":
+            print_json(billing.refresh_rates(conn, if_stale=args.if_stale))
+            return
         if args.action == "summary":
             _, entries = reports.scope(conn, args.start, args.end, args.period)
             print_json(billing.summary(conn, entries))

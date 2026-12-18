@@ -16,12 +16,15 @@ as two hours), but overlapping records inside one project count once. Agent time
 time of each thread, so two threads running in parallel bill twice the hours.
 """
 
+import json
 import re
 from collections import defaultdict
 from datetime import date, datetime, time, timezone
 from decimal import Decimal, InvalidOperation
+from urllib.request import Request, urlopen
 
 from . import store
+from .openrouter import endpoint, now as utc_now
 from .importers import TOKEN_FIELDS
 from .pricing import Catalog
 
@@ -33,6 +36,12 @@ HUMAN_SPAN_GAP = 10 * 60 * 1000
 AGENT_SPAN_GAP = 20 * 60 * 1000
 LANE_CLEARANCE = 20 * 60 * 1000
 HOUR = Decimal(3600000)
+RATE_MAXIMUM = 1000000
+# Daily reference rates per US dollar (ECB and other central banks), free and without a key.
+RATES_URL = "https://api.frankfurter.dev/v2/rates?base=USD"
+RATES_LIMIT = 1024 * 1024
+RATES_MAX_AGE = 6 * 3600
+AUTO_RATES_KEY = "usd_exchange_rates_auto"
 
 
 def decimal_value(value, label, maximum):
@@ -100,16 +109,74 @@ def set_exchange_rate(conn, value, currency=None):
     if blank(value):
         conn.execute("DELETE FROM settings WHERE key = ?", (key,))
     else:
-        store.set_setting(conn, key, str(decimal_value(value, "The exchange rate", 1000)))
+        store.set_setting(conn, key, str(decimal_value(value, "The exchange rate", RATE_MAXIMUM)))
+
+
+def auto_rates(conn):
+    """The daily reference rates last downloaded (``refresh_rates``): {"fetched_at", "date", "rates": {code: text}}."""
+    try:
+        cached = json.loads(store.setting(conn, AUTO_RATES_KEY, None) or "{}")
+    except ValueError:
+        cached = {}
+    return cached if isinstance(cached, dict) and isinstance(cached.get("rates"), dict) else {"rates": {}}
 
 
 def exchange_rate(conn, currency=None):
-    """Units of ``currency`` (default: the ledger's) per US dollar, used to put API-credit value on an invoice."""
+    """Units of ``currency`` (default: the ledger's) per US dollar, used to put API-credit value on an invoice.
+
+    A rate typed in by hand wins; otherwise the day's downloaded reference rate is used.
+    """
     code, key = rate_key(conn, currency)
     if code == "USD":
         return Decimal(1)
-    value = store.setting(conn, key, None)
+    value = store.setting(conn, key, None) or auto_rates(conn)["rates"].get(code)
     return Decimal(value) if value else None
+
+
+def parse_rates(body):
+    """Rates per US dollar from a Frankfurter answer: v2 rows ({"quote", "rate"}) or a v1 {"rates": {...}} object."""
+    data = json.loads(body, parse_float=Decimal)
+    if isinstance(data, dict) and isinstance(data.get("rates"), dict):
+        pairs = list(data["rates"].items())
+        day = data.get("date")
+    elif isinstance(data, list):
+        pairs = [(row.get("quote"), row.get("rate")) for row in data if isinstance(row, dict)]
+        days = sorted(row["date"] for row in data if isinstance(row, dict) and isinstance(row.get("date"), str))
+        day = days[-1] if days else None
+    else:
+        raise ValueError("Invalid rates")
+    rates = {}
+    for code, value in pairs:
+        if not isinstance(code, str) or not re.fullmatch(r"[A-Z]{3}", code) or code == "USD":
+            continue
+        if isinstance(value, bool) or not isinstance(value, (int, Decimal)):
+            continue
+        rate = Decimal(value)
+        if rate.is_finite() and 0 < rate <= RATE_MAXIMUM:
+            rates[code] = str(rate)
+    if not rates:
+        raise ValueError("No exchange rates found")
+    return dict(sorted(rates.items())), day if isinstance(day, str) else None
+
+
+def refresh_rates(conn, if_stale=False):
+    """Download the day's reference rates (Frankfurter: ECB and other central banks), at most every six hours."""
+    now = int(utc_now().timestamp())
+    previous = auto_rates(conn)
+    fetched = previous.get("fetched_at") if isinstance(previous.get("fetched_at"), int) else 0
+    if if_stale and 0 <= now - fetched < RATES_MAX_AGE:
+        return {"currencies": len(previous["rates"]), "date": previous.get("date"), "fetched_at": fetched,
+                "refreshed": False}
+    try:
+        with urlopen(Request(endpoint(RATES_URL), headers={"Accept": "application/json"}), timeout=8) as response:
+            body = response.read(RATES_LIMIT + 1)
+        if len(body) > RATES_LIMIT:
+            raise ValueError("Response exceeds the size limit")
+        rates, day = parse_rates(body)
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise ValueError(f"Could not refresh exchange rates: {error}") from None
+    store.set_setting(conn, AUTO_RATES_KEY, json.dumps({"fetched_at": now, "date": day, "rates": rates}))
+    return {"currencies": len(rates), "date": day, "fetched_at": now, "refreshed": True}
 
 
 def client_currency(conn, terms, client):
@@ -120,9 +187,11 @@ def exchange_rates(conn, terms):
     """The saved USD rate of the ledger currency and of every client currency, sorted by code (USD left out)."""
     codes = {store.setting(conn, "currency", "EUR")} | {values["currency"] for values in terms["client"].values()
                                                         if values["currency"]}
+    automatic = auto_rates(conn)
     rates = {}
     for code in sorted(codes - {"USD"}):
-        rates[code] = store.setting(conn, rate_key(conn, code)[1], None)
+        rates[code] = {"rate": store.setting(conn, rate_key(conn, code)[1], None),
+                       "auto_rate": automatic["rates"].get(code), "auto_date": automatic.get("date")}
     return rates
 
 
@@ -155,7 +224,8 @@ def terms_listing(conn):
         "projects": [{"name": name, **display_terms(values)} for name, values in sorted(terms["project"].items())],
         "usd_exchange_rate": store.setting(conn, "usd_exchange_rate", None),
         # Lists for the same reason: currency per US dollar, one entry per currency in use.
-        "usd_exchange_rates": [{"currency": code, "rate": rate} for code, rate in exchange_rates(conn, terms).items()],
+        # ``rate`` is typed in by hand and wins; ``auto_rate`` is the downloaded daily reference rate.
+        "usd_exchange_rates": [{"currency": code, **rates} for code, rates in exchange_rates(conn, terms).items()],
     }
 
 

@@ -248,7 +248,11 @@ struct BillingTermsListing: Decodable {
 
     struct ExchangeRate: Decodable, Hashable {
         let currency: String
+        /// Typed in by hand; wins over the daily rate.
         let rate: String?
+        /// The day's downloaded reference rate, and the day it is for.
+        var autoRate: String? = nil
+        var autoDate: String? = nil
     }
 
     func client(_ name: String) -> BillingTerms? { clients.first { $0.name == name } }
@@ -739,6 +743,8 @@ final class LedgerModel: ObservableObject {
         if snapshot?.models.isEmpty == false || (result?["events_processed"] as? Int ?? 0) > 0 {
             _ = try? await Ledger.run(["refresh-prices", "--if-stale"])
         }
+        // The day's reference exchange rates, for clients billed in another currency and the converted totals.
+        _ = try? await Ledger.run(["billing", "refresh-rates", "--if-stale"])
         if await importOpenRouter() {
             if sourceMessage == "No local agent history found." { sourceMessage = nil }
         }

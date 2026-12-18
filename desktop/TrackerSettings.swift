@@ -688,21 +688,36 @@ struct TrackerSettings: View {
                 Divider()
                 heading(rates.count == 1 ? "Exchange rate for billing" : "Exchange rates for billing")
                 ForEach(rates, id: \.currency) { rate in
-                    exchangeRateRow(rate.currency, saved: rate.rate ?? "")
+                    exchangeRateRow(rate.currency, saved: rate.rate ?? "", auto: rate.autoRate, date: rate.autoDate)
                 }
+                Text("Daylanes downloads the day's reference rates (European Central Bank and other central banks, via Frankfurter) once a day. Type a rate to use your own instead; clear it to go back to the daily rate.")
+                    .foregroundStyle(.secondary)
                 Text("Usage billing charges the API-credit value of agent tokens, which OpenRouter prices in USD. Daylanes converts it into each client's currency with these rates, and uses them to add every client's total into one total in your default currency.")
                     .foregroundStyle(.secondary)
             }
         }
     }
 
-    private func exchangeRateRow(_ code: String, saved: String) -> some View {
+    private func rateNote(saved: String, auto: String?, date: String?) -> String {
+        let day = date.flatMap { text -> String? in
+            let parser = DateFormatter()
+            parser.locale = Locale(identifier: "en_US_POSIX")
+            parser.dateFormat = "yyyy-MM-dd"
+            return parser.date(from: text)?.formatted(.dateTime.day().month(.abbreviated))
+        }
+        if !saved.isEmpty { return auto.map { "Your rate · daily rate \($0)" } ?? "Your rate" }
+        if let auto { return "Daily rate\(day.map { ", \($0)" } ?? "") · \(auto)" }
+        return "No daily rate for this currency: type one"
+    }
+
+    private func exchangeRateRow(_ code: String, saved: String, auto: String?, date: String?) -> some View {
         let text = Binding(get: { usdRates[code] ?? saved }, set: { usdRates[code] = $0 })
         let value = (usdRates[code] ?? saved).trimmed.replacingOccurrences(of: ",", with: ".")
         return HStack {
             Text("1 USD =")
-            TextField("0.92", text: text).textFieldStyle(.roundedBorder).frame(width: 90)
+            TextField(auto ?? "0.92", text: text).textFieldStyle(.roundedBorder).frame(width: 90)
             Text(code).frame(minWidth: 36, alignment: .leading)
+            Text(rateNote(saved: saved, auto: auto, date: date)).font(.caption).foregroundStyle(.secondary)
             Spacer()
             Button("Save") {
                 Task {
@@ -784,7 +799,7 @@ struct TrackerSettings: View {
                 heading("Credentials & external requests")
                 Text("Daylanes stores Toggl Track and AI provider credentials in macOS Keychain. You can replace or remove them in Integrations. Daylanes never displays saved keys or includes them in the ledger or CSV exports.")
                     .foregroundStyle(.secondary)
-                Text("Integrations describes what each provider receives and what Daylanes reads. Daylanes also downloads the public OpenRouter pricing catalog. Exports and connected MCP agents can receive ledger data when you use them.")
+                Text("Integrations describes what each provider receives and what Daylanes reads. Daylanes also downloads the public OpenRouter pricing catalog and the day's public exchange rates from Frankfurter (frankfurter.dev); neither request carries your data. Exports and connected MCP agents can receive ledger data when you use them.")
                     .foregroundStyle(.secondary)
             }
         }

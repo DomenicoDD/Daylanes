@@ -176,6 +176,8 @@ enum CLI {
         ], oneOf: [["--client", "--project"]], operation: "set_billing_terms"),
         Command(words: ["billing", "exchange-rate"], positionals: ["rate"], options: ["--currency": .value("currency")],
                 operation: "set_exchange_rate"),
+        Command(words: ["billing", "refresh-rates"], options: ["--if-stale": .flag("if_stale")],
+                operation: "refresh_exchange_rates"),
         Command(words: ["billing", "summary"], options: [
             "--period": .value("period", choices: ["week", "month"]), "--start": .value("start"), "--end": .value("end"),
         ], operation: "billing_summary", defaults: [("period", .string("month"))]),
