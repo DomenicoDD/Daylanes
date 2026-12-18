@@ -251,6 +251,8 @@ struct StatRow: View {
     var body: some View {
         ViewThatFits(in: .horizontal) {
             row(items)
+            // Keep the third figure (the billable amount, which can list two currencies) before dropping to two.
+            row(Array(items.prefix(3)))
             row(Array(items.prefix(2)))
             EmptyView()
         }
