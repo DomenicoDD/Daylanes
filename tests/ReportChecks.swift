@@ -506,6 +506,17 @@ struct ReportChecks {
         expect(data.rows[3].tokens.cacheWrite == 300 && data.rows[3].apiUsd == decimal("1.234567"), "agent row decodes")
         expect(data.rows[1].description == "Login tests, \"edge\"\nsecond line", "description decodes")
 
+        // A client billed in another currency than the ledger's: expenses (ledger currency) stay out of the total.
+        var foreign = data
+        foreign.currency = "USD"
+        foreign.expenseCurrency = "EUR"
+        var allExpenses = ReportOptions()
+        allExpenses.expenses = .all
+        let same = build(data, allExpenses), other = build(foreign, allExpenses)
+        expect(same.sections.contains { $0.kind == .expenses } && same.expensesLeftOut == nil, "same currency keeps expenses")
+        expect(!other.sections.contains { $0.kind == .expenses } && other.expensesLeftOut?.count == 2
+               && other.expensesLeftOut?.currency == "EUR", "another currency leaves expenses out")
+
         // Totals at every detail level, grouping and filter.
         let columnSets: [Set<ReportOptionalColumn>] = [ReportOptions().columns, [.hours], Set(ReportOptionalColumn.allCases)]
         for detail in ReportDetail.allCases {

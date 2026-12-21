@@ -231,15 +231,10 @@ struct SettingsWindow: View {
             BillingEditor(scope: scope, name: name, client: client,
                           existing: (scope == .client ? listing?.client(name) : listing?.project(name)) ?? .empty,
                           inherited: client.flatMap { listing?.client($0) } ?? .empty,
-                          currency: model.snapshot?.currency ?? "EUR") { arguments in
+                          currency: model.snapshot?.currency(for: scope == .client ? name : client) ?? "EUR",
+                          ledgerCurrency: model.snapshot?.currency ?? "EUR") { arguments in
                 sheet = nil
-                Task {
-                    await model.perform("Saving billing rates…") {
-                        _ = try await Ledger.run(arguments)
-                        try await model.update()
-                        model.notice = "Billing rates saved"
-                    }
-                }
+                Task { await model.saveBilling(arguments) }
             }
         }
     }
@@ -261,7 +256,7 @@ struct TrackerSettings: View {
     @EnvironmentObject private var recorder: FocusRecorder
     @State private var modelFilter = ""
     @State private var showWelcome = false
-    @State private var usdRate: String?
+    @State private var usdRates: [String: String] = [:]
     @State private var chromeHelperRunning = false
 
     private var busy: Bool { model.busy != nil }
@@ -584,8 +579,21 @@ struct TrackerSettings: View {
         let terms = snapshot.billingTerms
         return VStack(alignment: .leading, spacing: 8) {
             heading("Billing rates")
-            Text("What you charge each client for your time and your agents. A project can override its client's rates.")
+            Text("What you charge each client for your time and your agents, in the client's currency. A project can override its client's rates.")
                 .foregroundStyle(.secondary)
+            HStack {
+                Text("Default currency")
+                Spacer()
+                Picker("Default currency", selection: Binding(get: { snapshot.currency },
+                                                              set: { code in Task { await model.changeCurrency(code) } })) {
+                    ForEach(Currencies.all(including: snapshot.currency), id: \.self) { Text(Currencies.label($0)).tag($0) }
+                }
+                .labelsHidden()
+                .frame(maxWidth: 280)
+                .disabled(busy)
+            }
+            Text("For clients without their own currency, expenses, subscriptions and manual token prices. Changing it relabels those amounts; nothing is converted.")
+                .font(.caption).foregroundStyle(.secondary)
             if clients.isEmpty {
                 Text("Create a client to set rates. Your own work (\(snapshot.selfClient ?? "Me")) is never billed.")
                     .font(.callout).foregroundStyle(.secondary)
@@ -595,7 +603,8 @@ struct TrackerSettings: View {
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(client).fontWeight(.medium)
-                        Text(termsSummary(terms?.client(client))).font(.caption).foregroundStyle(.secondary)
+                        Text(termsSummary(terms?.client(client), currency: snapshot.currency(for: client)))
+                            .font(.caption).foregroundStyle(.secondary)
                     }
                     Spacer()
                     Button("Edit…") { editBilling(.client, client) }.disabled(busy)
@@ -606,7 +615,8 @@ struct TrackerSettings: View {
                         Circle().fill(ProjectColor.color(for: project.name)).frame(width: 7, height: 7)
                         VStack(alignment: .leading, spacing: 1) {
                             Text(project.name).font(.callout)
-                            Text(terms?.project(project.name).map { termsSummary($0) } ?? "Uses the client's rates")
+                            Text(terms?.project(project.name).map { termsSummary($0, currency: snapshot.currency(for: client)) }
+                                 ?? "Uses the client's rates")
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                         Spacer()
@@ -618,18 +628,19 @@ struct TrackerSettings: View {
         }
     }
 
-    private func termsSummary(_ terms: BillingTerms?) -> String {
+    private func termsSummary(_ terms: BillingTerms?, currency: String) -> String {
         guard let terms else { return "No rates set" }
         var parts: [String] = []
-        if let rate = terms.humanRate { parts.append("You \(costText(rate, currency: snapshot.currency))/h") }
+        if let code = terms.currency, code != snapshot.currency { parts.append("Billed in \(code)") }
+        if let rate = terms.humanRate { parts.append("You \(costText(rate, currency: currency))/h") }
         switch terms.agentMode {
-        case "time": parts.append("Agents by time" + (terms.agentRate.map { " \(costText($0, currency: snapshot.currency))/h" } ?? ""))
+        case "time": parts.append("Agents by time" + (terms.agentRate.map { " \(costText($0, currency: currency))/h" } ?? ""))
         case "usage": parts.append("Agents by usage ×\(terms.usageMarkup ?? "1")")
         case "hybrid": parts.append("Agents by time + usage")
         case "none": parts.append("Agents not billed")
         default: break
         }
-        if let cap = terms.monthlyCap { parts.append("cap \(costText(cap, currency: snapshot.currency))/month") }
+        if let cap = terms.monthlyCap { parts.append("cap \(costText(cap, currency: currency))/month") }
         return parts.isEmpty ? "No rates set" : parts.joined(separator: " · ")
     }
 
@@ -666,37 +677,62 @@ struct TrackerSettings: View {
         }
     }
 
-    /// Converts API-credit value (USD) into the ledger currency for agent usage on invoices.
+    /// Converts API-credit value (USD) into each billing currency for agent usage on invoices.
     @ViewBuilder
     private var exchangeRate: some View {
-        if snapshot.currency != "USD" {
-            let saved = snapshot.billingTerms?.usdExchangeRate ?? ""
-            let text = Binding(get: { usdRate ?? saved }, set: { usdRate = $0 })
-            let value = (usdRate ?? saved).trimmed.replacingOccurrences(of: ",", with: ".")
+        let rates = snapshot.billingTerms?.usdExchangeRates
+            ?? (snapshot.currency == "USD" ? []
+                : [.init(currency: snapshot.currency, rate: snapshot.billingTerms?.usdExchangeRate)])
+        if !rates.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
                 Divider()
-                heading("Exchange rate for billing")
-                HStack {
-                    Text("1 USD =")
-                    TextField("0.92", text: text).textFieldStyle(.roundedBorder).frame(width: 90)
-                    Text(snapshot.currency)
-                    Spacer()
-                    Button("Save") {
-                        Task {
-                            await model.perform("Saving exchange rate…") {
-                                _ = try await Ledger.run(["billing", "exchange-rate", "--", value])
-                                try await model.update()
-                                usdRate = nil
-                                model.notice = "Exchange rate saved"
-                            }
-                        }
-                    }
-                    .disabled(busy || value == saved || !(value.isEmpty || (Double(value).map { $0 > 0 } ?? false)))
+                heading(rates.count == 1 ? "Exchange rate for billing" : "Exchange rates for billing")
+                ForEach(rates, id: \.currency) { rate in
+                    exchangeRateRow(rate.currency, saved: rate.rate ?? "", auto: rate.autoRate, date: rate.autoDate)
                 }
-                Text("Usage billing charges the API-credit value of agent tokens, which OpenRouter prices in USD. Daylanes converts it with this rate.")
+                Text("Daylanes downloads the day's reference rates (European Central Bank and other central banks, via Frankfurter) once a day. Type a rate to use your own instead; clear it to go back to the daily rate.")
+                    .foregroundStyle(.secondary)
+                Text("Usage billing charges the API-credit value of agent tokens, which OpenRouter prices in USD. Daylanes converts it into each client's currency with these rates, and uses them to add every client's total into one total in your default currency.")
                     .foregroundStyle(.secondary)
             }
         }
+    }
+
+    private func rateNote(saved: String, auto: String?, date: String?) -> String {
+        let day = date.flatMap { text -> String? in
+            let parser = DateFormatter()
+            parser.locale = Locale(identifier: "en_US_POSIX")
+            parser.dateFormat = "yyyy-MM-dd"
+            return parser.date(from: text)?.formatted(.dateTime.day().month(.abbreviated))
+        }
+        if !saved.isEmpty { return auto.map { "Your rate · daily rate \($0)" } ?? "Your rate" }
+        if let auto { return "Daily rate\(day.map { ", \($0)" } ?? "") · \(auto)" }
+        return "No daily rate for this currency: type one"
+    }
+
+    private func exchangeRateRow(_ code: String, saved: String, auto: String?, date: String?) -> some View {
+        let text = Binding(get: { usdRates[code] ?? saved }, set: { usdRates[code] = $0 })
+        let value = (usdRates[code] ?? saved).trimmed.replacingOccurrences(of: ",", with: ".")
+        return HStack {
+            Text("1 USD =")
+            TextField(auto ?? "0.92", text: text).textFieldStyle(.roundedBorder).frame(width: 90)
+            Text(code).frame(minWidth: 36, alignment: .leading)
+            Text(rateNote(saved: saved, auto: auto, date: date)).font(.caption).foregroundStyle(.secondary)
+            Spacer()
+            Button("Save") {
+                Task {
+                    await model.perform("Saving exchange rate…") {
+                        _ = try await Ledger.run(["billing", "exchange-rate", "--currency", code, "--", value])
+                        try await model.update()
+                        usdRates[code] = nil
+                        model.notice = "Exchange rate saved"
+                    }
+                }
+            }
+            .disabled(busy || value == saved || !(value.isEmpty || (Double(value).map { $0 > 0 } ?? false)))
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Exchange rate for \(code)")
     }
 
     private var tokenPrices: some View {
@@ -763,7 +799,7 @@ struct TrackerSettings: View {
                 heading("Credentials & external requests")
                 Text("Daylanes stores Toggl Track and AI provider credentials in macOS Keychain. You can replace or remove them in Integrations. Daylanes never displays saved keys or includes them in the ledger or CSV exports.")
                     .foregroundStyle(.secondary)
-                Text("Integrations describes what each provider receives and what Daylanes reads. Daylanes also downloads the public OpenRouter pricing catalog. Exports and connected MCP agents can receive ledger data when you use them.")
+                Text("Integrations describes what each provider receives and what Daylanes reads. Daylanes also downloads the public OpenRouter pricing catalog and the day's public exchange rates from Frankfurter (frankfurter.dev); neither request carries your data. Exports and connected MCP agents can receive ledger data when you use them.")
                     .foregroundStyle(.secondary)
             }
         }

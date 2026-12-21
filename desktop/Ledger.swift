@@ -193,6 +193,8 @@ struct BillingSummary: Decodable {
 
     struct ClientBill: Decodable, Identifiable {
         let client: String?
+        /// The client's own currency (the ledger currency unless set on the client).
+        let currency: String?
         let projects: [ProjectBill]
         let monthlyCap: String?
         let capReduction: String?
@@ -205,7 +207,22 @@ struct BillingSummary: Decodable {
     let needsExchangeRate: Bool
     let missingHumanRate: Bool
     let clients: [ClientBill]
+    /// Only the clients billed in the ledger currency; `totals` has one entry per currency.
     let total: String
+    let totals: [CurrencyTotal]?
+    let missingExchangeRates: [String]?
+    /// Every client's total converted into the ledger currency; nil while a currency in use has no exchange rate.
+    let grandTotal: String?
+    /// The currencies whose exchange rate is missing for `grandTotal`.
+    let missingConversionRates: [String]?
+
+    struct CurrencyTotal: Decodable, Hashable {
+        let currency: String
+        let total: String
+    }
+
+    /// Every currency's total, falling back to the ledger total for an older engine.
+    var allTotals: [CurrencyTotal] { totals ?? [CurrencyTotal(currency: currency, total: total)] }
 }
 
 /// Billing terms as stored: on a project, a nil field means "use the client's".
@@ -216,6 +233,8 @@ struct BillingTerms: Decodable {
     let agentRate: String?
     let usageMarkup: String?
     let monthlyCap: String?
+    /// Clients only: the currency the client is billed in; nil means the ledger currency.
+    var currency: String? = nil
 
     static let empty = BillingTerms(humanRate: nil, agentMode: nil, agentRate: nil, usageMarkup: nil, monthlyCap: nil)
 }
@@ -224,6 +243,17 @@ struct BillingTermsListing: Decodable {
     let clients: [BillingTerms]
     let projects: [BillingTerms]
     let usdExchangeRate: String?
+    /// Units of each currency in use (ledger and client currencies, USD left out) per US dollar.
+    let usdExchangeRates: [ExchangeRate]?
+
+    struct ExchangeRate: Decodable, Hashable {
+        let currency: String
+        /// Typed in by hand; wins over the daily rate.
+        let rate: String?
+        /// The day's downloaded reference rate, and the day it is for.
+        var autoRate: String? = nil
+        var autoDate: String? = nil
+    }
 
     func client(_ name: String) -> BillingTerms? { clients.first { $0.name == name } }
     func project(_ name: String) -> BillingTerms? { projects.first { $0.name == name } }
@@ -282,6 +312,16 @@ struct Snapshot: Decodable {
     let providerUsage: [ProviderUsage.Account]?
 
     var range: [String] { ["--start", start, "--end", endExclusive] }
+
+    /// The currency a client is billed in: its own if set, else the ledger currency.
+    func currency(for client: String?) -> String {
+        client.flatMap { billingTerms?.client($0)?.currency } ?? currency
+    }
+
+    /// The currency a project's billing amounts are in (its client's).
+    func currency(forProject name: String) -> String {
+        currency(for: projects.first { $0.name == name }?.client)
+    }
     var unassigned: [Activity] { activity.filter { $0.project == nil } }
 
     var dateLabel: String {
@@ -703,6 +743,8 @@ final class LedgerModel: ObservableObject {
         if snapshot?.models.isEmpty == false || (result?["events_processed"] as? Int ?? 0) > 0 {
             _ = try? await Ledger.run(["refresh-prices", "--if-stale"])
         }
+        // The day's reference exchange rates, for clients billed in another currency and the converted totals.
+        _ = try? await Ledger.run(["billing", "refresh-rates", "--if-stale"])
         if await importOpenRouter() {
             if sourceMessage == "No local agent history found." { sourceMessage = nil }
         }
@@ -773,6 +815,39 @@ final class LedgerModel: ObservableObject {
         NotificationCenter.default.post(name: FocusRecorder.codexThreadsChanged, object: nil,
                                         userInfo: ["threads": CodexThreads.projects(threads)])
         revision += 1
+    }
+
+    /// Switches the ledger's default currency (clients without their own, expenses, subscriptions, manual
+    /// token prices). Amounts keep their numbers (nothing is converted), and each currency keeps its own
+    /// USD exchange rate, so switching back restores the old one.
+    func changeCurrency(_ code: String) async {
+        guard code != snapshot?.currency else { return }
+        await perform("Changing currency…") {
+            _ = try await Ledger.run(["init", "--currency", code, "--change-currency"])
+            try await update()
+            notice = "Currency changed to \(code)"
+        }
+    }
+
+    /// Changes only a client's currency, keeping its rates (the numbers stay; nothing is converted).
+    func setClientCurrency(_ client: String, _ code: String) async {
+        guard let snapshot, code != snapshot.currency(for: client) else { return }
+        let terms = snapshot.billingTerms?.client(client) ?? .empty
+        await saveBilling(["billing", "set", "--client=\(client)",
+                           "--human-rate=\(terms.humanRate ?? "")", "--agent-mode=\(terms.agentMode ?? "")",
+                           "--agent-rate=\(terms.agentRate ?? "")", "--markup=\(terms.usageMarkup ?? "")",
+                           "--cap=\(terms.monthlyCap ?? "")",
+                           "--currency=\(code == snapshot.currency ? "" : code)"])
+        if error == nil { notice = "\(client) is now billed in \(code)" }
+    }
+
+    /// Saves a client's or project's rates (and a client's currency).
+    func saveBilling(_ arguments: [String]) async {
+        await perform("Saving billing rates…") {
+            _ = try await Ledger.run(arguments)
+            try await update()
+            notice = "Billing rates saved"
+        }
     }
 
     func perform(_ status: String, action: () async throws -> Void) async {

@@ -21,12 +21,19 @@ enum ReportOperations {
             let client = try p.string("client")
             try Billing.saveTerms(db, scope: client != nil ? "client" : "project", name: client ?? (try p.string("project")),
                                   humanRate: try p.string("human_rate"), agentMode: try p.string("agent_mode"),
-                                  agentRate: try p.string("agent_rate"), markup: try p.string("markup"), cap: try p.string("cap"))
+                                  agentRate: try p.string("agent_rate"), markup: try p.string("markup"), cap: try p.string("cap"),
+                                  currency: try p.string("currency"))
             return try Billing.termsListing(db)
         },
-        EngineOperation(name: "set_exchange_rate", summary: "Ledger currency per US dollar for usage billing.", effect: .config) { params, db, _ in
-            try Billing.setExchangeRate(db, try Params(params).string("rate"))
+        EngineOperation(name: "set_exchange_rate", summary: "Units of a currency (default: the ledger's) per US dollar for usage billing.", effect: .config) { params, db, _ in
+            let p = Params(params)
+            try Billing.setExchangeRate(db, try p.string("rate"), currency: try p.string("currency"))
             return try Billing.termsListing(db)
+        },
+        EngineOperation(name: "refresh_exchange_rates", summary: "Download the day's reference exchange rates per US dollar.",
+                        effect: .external) { params, db, _ in
+            try Billing.refreshRates(db, ifStale: try Params(params).bool("if_stale"),
+                                     now: Int((Double(ReportOperations.now()) / 1000).rounded(.down)))
         },
         EngineOperation(name: "billing_summary", summary: "Invoice lines for a period.", effect: .read) { params, db, _ in
             let (start, end, period) = try period(Params(params), "month")

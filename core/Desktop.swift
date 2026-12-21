@@ -311,7 +311,7 @@ enum Desktop {
                 row["type"] = "invoice"
                 row["activity"] = invoiceItems[line["item"].stringValue ?? ""] ?? "Monthly cap on agents"
                 row["hours"] = line["hours"].stringValue.nonEmpty ?? ""
-                row["currency"] = currency
+                row["currency"] = item["currency"].stringValue ?? currency
                 row["api_equivalent_usd"] = line["api_usd"].stringValue.nonEmpty ?? ""
                 row["bill_rate"] = line["rate"].stringValue.nonEmpty ?? ""
                 row["bill_markup"] = line["markup"].stringValue.nonEmpty ?? ""

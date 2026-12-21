@@ -243,6 +243,8 @@ struct StatRow: View {
         let label: String
         let value: String
         var highlighted = false
+        /// Shown on hover, such as how a total was put together.
+        var help: String? = nil
         var id: String { label }
     }
 
@@ -251,6 +253,8 @@ struct StatRow: View {
     var body: some View {
         ViewThatFits(in: .horizontal) {
             row(items)
+            // Keep the third figure (the billable amount, which can list two currencies) before dropping to two.
+            row(Array(items.prefix(3)))
             row(Array(items.prefix(2)))
             EmptyView()
         }
@@ -269,6 +273,7 @@ struct StatRow: View {
                 .padding(.horizontal, 16)
                 .overlay(alignment: .leading) { Rectangle().fill(Theme.hairline).frame(width: 1) }
                 .accessibilityElement(children: .combine)
+                .help(item.help ?? "")
             }
         }
     }

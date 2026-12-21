@@ -854,6 +854,15 @@ struct CoreChecks {
             _ = try run("subscription", "set", "Pro", "--monthly", "20")
             _ = try run("init", "--currency", "EUR")
         }
+        let relabelled = try JSON.parse(try run("init", "--currency", "eur", "--change-currency"))
+        check(relabelled["currency"].stringValue == "EUR", "--change-currency relabels a ledger that has money")
+        _ = try run("billing", "exchange-rate", "0.9")
+        _ = try run("init", "--currency", "USD", "--change-currency")
+        try check(try JSON.parse(try run("billing", "show"))["usd_exchange_rate"] == .null, "a USD ledger keeps no exchange rate")
+        _ = try run("init", "--currency", "EUR", "--change-currency")
+        try check(try JSON.parse(try run("billing", "show"))["usd_exchange_rate"].stringValue == "0.9",
+              "switching back restores that currency's exchange rate")
+        _ = try run("init", "--currency", "USD", "--change-currency")
 
         try check(try run("model-rate", "codex", "gpt-5", "--input", "1.25", "--cached", "0.13", "--cache-write", "0",
                       "--output", "10") == "", "model rates are saved")

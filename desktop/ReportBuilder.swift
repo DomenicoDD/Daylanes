@@ -155,6 +155,10 @@ struct ReportDocument: Equatable, Sendable {
     /// (rounded true totals with no table). nil when the summary has no such line.
     var youHours: ReportShownHours?
     var agentHours: ReportShownHours?
+    /// Expenses left out because they are in another currency than the client's (the app says so; the PDF doesn't).
+    var expensesLeftOut: (count: Int, currency: String)? { leftOutExpenses > 0 ? (leftOutExpenses, expenseCurrency) : nil }
+    var leftOutExpenses = 0
+    var expenseCurrency = ""
 
     /// The person's and the agents' hours together, nil when the summary shows neither.
     var shownHours: ReportShownHours? {
@@ -198,6 +202,9 @@ enum ReportBuilder {
         var youRows: [ReportRow] = []
         var agentRows: [ReportRow] = []
         var expenseRows: [ReportRow] = []
+        var leftOut = 0
+        // Expenses are recorded in the ledger currency; a client billed in another one can't add them to its total.
+        let foreignExpenses = data.expenseCurrency.map { $0 != data.currency } ?? false
         for row in data.rows {
             switch row.kind {
             case .you, .agent:
@@ -216,6 +223,10 @@ enum ReportBuilder {
                 case .all: break
                 }
                 if options.billableOnly && row.project != nil && !row.isBillable { continue }
+                if foreignExpenses {
+                    leftOut += 1
+                    continue
+                }
                 expenseRows.append(row)
             case .other:
                 continue
@@ -308,7 +319,8 @@ enum ReportBuilder {
             reference: options.reference, note: options.note, generatedAt: generatedAt,
             currency: data.currency, timezone: data.timezone, language: options.language)
         return ReportDocument(header: header, options: options, summary: summary, sections: sections,
-                              warnings: warnings, youHours: youHours, agentHours: agentHours)
+                              warnings: warnings, youHours: youHours, agentHours: agentHours,
+                              leftOutExpenses: leftOut, expenseCurrency: data.expenseCurrency ?? data.currency)
     }
 
     // MARK: Keys

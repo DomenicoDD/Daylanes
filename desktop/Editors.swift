@@ -869,9 +869,13 @@ struct BillingEditor: View {
     let client: String?
     let existing: BillingTerms
     let inherited: BillingTerms
+    /// The currency the client is billed in now (for a project, its client's).
     let currency: String
+    /// The ledger's default currency, used by clients that don't pick their own.
+    let ledgerCurrency: String
     let save: ([String]) -> Void
     @Environment(\.dismiss) private var dismiss
+    @State private var chosenCurrency = ""
     @State private var humanRate = ""
     @State private var agentMode = ""
     @State private var agentRate = ""
@@ -912,7 +916,11 @@ struct BillingEditor: View {
                          "--agent-mode=\(agentMode)",
                          "--agent-rate=\(normalizedAmount(agentRate) ?? "")",
                          "--markup=\(markup.trimmed.replacingOccurrences(of: ",", with: "."))"]
-        if scope == .client { arguments.append("--cap=\(normalizedAmount(cap) ?? "")") }
+        if scope == .client {
+            arguments.append("--cap=\(normalizedAmount(cap) ?? "")")
+            // The ledger currency is stored as blank, so the client follows it.
+            arguments.append("--currency=\(shownCurrency == ledgerCurrency ? "" : shownCurrency)")
+        }
         save(arguments)
     }
 
@@ -938,8 +946,21 @@ struct BillingEditor: View {
                    subtitle: scope == .client ? "Applies to every project of this client unless a project overrides it."
                        : "Leave a field blank to use \(client ?? "the client")’s terms.",
                    primary: "Save", canSubmit: canSave, width: 540, submit: submit) {
+            if scope == .client {
+                section("Currency") {
+                    SheetField(label: "Bill in") {
+                        SheetMenu(selection: $chosenCurrency, groups: Currencies.menuGroups(current: currency))
+                            .accessibilityLabel("Currency")
+                    }
+                    if shownCurrency != currency, hasAmounts {
+                        help("Rates, cap and reports for \(name) switch to \(shownCurrency). The numbers stay as typed: nothing is converted from \(currency).")
+                    } else {
+                        help("Rates, the cap, totals and reports for \(name) use this currency. Other clients keep theirs.")
+                    }
+                }
+            }
             section("Your time") {
-                SheetField(label: "Hourly rate", note: currency) {
+                SheetField(label: "Hourly rate", note: shownCurrency) {
                     SheetTextField(placeholder: placeholder(inherited.humanRate), text: $humanRate, numeric: true)
                 }
                 help("Overlapping time on different projects bills each project, so an hour switching between two projects bills two hours.")
@@ -949,7 +970,7 @@ struct BillingEditor: View {
                     SheetMenu(selection: $agentMode, groups: [modeOptions])
                 }
                 if effectiveMode == "time" || effectiveMode == "hybrid" {
-                    SheetField(label: "Agent hourly rate", note: currency) {
+                    SheetField(label: "Agent hourly rate", note: shownCurrency) {
                         SheetTextField(placeholder: placeholder(inherited.agentRate), text: $agentRate, numeric: true)
                     }
                 }
@@ -964,7 +985,7 @@ struct BillingEditor: View {
             }
             if scope == .client {
                 section("Limit") {
-                    SheetField(label: "Monthly cap on agents", note: currency) {
+                    SheetField(label: "Monthly cap on agents", note: shownCurrency) {
                         SheetTextField(placeholder: "No cap", text: $cap, numeric: true)
                     }
                     help("Agent lines for this client never add up to more than this in a calendar month.")
@@ -972,6 +993,7 @@ struct BillingEditor: View {
             }
         }
         .onAppear {
+            chosenCurrency = currency
             humanRate = existing.humanRate ?? ""
             agentMode = existing.agentMode ?? ""
             agentRate = existing.agentRate ?? ""
@@ -980,10 +1002,16 @@ struct BillingEditor: View {
         }
     }
 
+    private var shownCurrency: String { chosenCurrency.isEmpty ? currency : chosenCurrency }
+
+    private var hasAmounts: Bool { !humanRate.trimmed.isEmpty || !agentRate.trimmed.isEmpty || !cap.trimmed.isEmpty }
+
     private var modeHelp: String {
         switch effectiveMode {
         case "time": "Agent hours × the agent rate. Each thread bills its running time, so parallel threads add up."
-        case "usage": "The API-credit value of the tokens (OpenRouter rates, in USD) × the markup, converted with the exchange rate in Settings → AI costs."
+        case "usage": shownCurrency == "USD"
+            ? "The API-credit value of the tokens (OpenRouter rates, in USD) × the markup."
+            : "The API-credit value of the tokens (OpenRouter rates, in USD) × the markup, converted to \(shownCurrency) with the exchange rate in Settings → AI costs."
         case "hybrid": "Two invoice lines: agent hours × the agent rate, plus the API-credit value × the markup."
         default: "Agents stay off the invoice. Their time and tokens are still tracked."
         }

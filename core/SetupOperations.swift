@@ -118,8 +118,22 @@ enum SetupOperations {
                                         + "UNION ALL SELECT 1 FROM rates UNION ALL SELECT 1 FROM model_rates "
                                         + "UNION ALL SELECT 1 FROM subscriptions "
                                         + "UNION ALL SELECT 1 FROM billing_terms LIMIT 1") != nil
-            if code != current, hasMoney {
-                throw EngineError.conflict("Currency is fixed once expenses, rates, or subscriptions exist in this ledger")
+            if code != current, hasMoney, !(try p.bool("change_currency")) {
+                throw EngineError.conflict("Currency is fixed once expenses, rates, or subscriptions exist in this ledger. "
+                                           + "Pass --change-currency to relabel the amounts without converting them")
+            }
+            if code != current {
+                // The USD exchange rate belongs to a currency: park the old one and bring back any saved for the new one.
+                if let rate = try Store.setting(db, "usd_exchange_rate"), !rate.isEmpty {
+                    try Store.setSetting(db, "usd_exchange_rate.\(current)", rate)
+                }
+                let saved = try Store.setting(db, "usd_exchange_rate.\(code)")
+                try db.execute("DELETE FROM settings WHERE key = ?", ["usd_exchange_rate.\(code)"])
+                if let saved, !saved.isEmpty {
+                    try Store.setSetting(db, "usd_exchange_rate", saved)
+                } else {
+                    try db.execute("DELETE FROM settings WHERE key = 'usd_exchange_rate'")
+                }
             }
             try Store.setSetting(db, "currency", code)
         }
