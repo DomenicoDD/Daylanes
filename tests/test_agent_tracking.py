@@ -120,6 +120,58 @@ class AgentTrackingTests(unittest.TestCase):
             (millis("10:58:00"), 4 * 60000, "App", "human")])
         self.assertEqual(phone[0]["label"], "Prompts from your phone")
 
+    def test_automated_prompts_are_not_the_persons_time(self):
+        def sent(clock, text="Please fix the export", **extra):
+            return dict(prompt(clock, text), cwd="/work/app", uuid=f"u-{clock}", **extra)
+        human = {"kind": "human"}
+        write_rows(self.claude / "app" / "s1.jsonl", [
+            sent("01:00:00", "Write the Daylanes Diary", entrypoint="sdk-cli", promptSource="sdk"),
+            sent("02:00:00", "<scheduled-task>", entrypoint="claude-desktop", promptSource="system",
+                 origin={"kind": "task-notification"}),
+            sent("03:00:00", "<ci-monitor-event>CI failed", entrypoint="claude-desktop", promptSource="sdk"),
+            sent("04:00:00", [{"type": "text", "text": "<system-reminder>\nLinked sessions</system-reminder>\n"
+                                                       "<side-sessions-event>None working"}]),
+            sent("05:00:00", "<system-reminder>\nOnly a note</system-reminder>"),
+            # Typed by the person: from the app, after a reminder, and in a log that names no origin.
+            sent("06:00:00", entrypoint="claude-desktop", promptSource="sdk", origin=human),
+            sent("07:00:00", "<system-reminder>\nA note</system-reminder>\nShip it"),
+            sent("08:00:00"),
+        ])
+
+        def turn(clock, end, key, trigger, parent=None):
+            return [{"type": "event_msg", "timestamp": at(clock), "payload": {
+                        "type": "task_started", "turn_id": key,
+                        "turn_attribution": {"turn_trigger": trigger, "parent_turn_id": parent}}},
+                    {"type": "event_msg", "timestamp": at(end), "payload": {"type": "task_complete", "turn_id": key}}]
+        write_rows(self.codex / "sessions" / "c1.jsonl", [
+            {"type": "session_meta", "timestamp": at("09:00:00"), "payload": {"id": "c1", "cwd": "/work/app"}},
+            *turn("10:00:00", "10:00:10", "t1", "automation_heartbeat_scheduled"),
+            *turn("11:00:00", "11:00:10", "t2", "exec"),
+            *turn("12:00:00", "12:00:10", "t3", "composer", "t1"),
+            *turn("13:00:00", "13:00:10", "t4", "composer"),
+            *turn("14:00:00", "14:00:10", "t5", "remote_ios"),
+        ])
+        with store.database(self.db) as conn:
+            store.create_project(conn, "App", "Acme", "billable", "/work/app")
+
+        def phone():
+            with store.database(self.db) as conn:
+                return [entry["at"] + 2 * 60000 for entry in store.entries_for(conn, 0, 2 ** 62)
+                        if entry.get("time_source") == "phone"]
+        typed = [millis(f"{hour}:00:00") for hour in ("06", "07", "08", "13", "14")]
+        self.sync()
+        self.assertEqual(phone(), typed)
+        self.assertEqual(len(self.entries("prompt")), 13)  # kept, only marked
+        self.assertEqual(len([row for row in self.entries("runtime") if row["provider"] == "codex"]), 5)
+        # A ledger filled by an earlier version: the app's sync of recent days corrects it once.
+        with store.database(self.db) as conn:
+            conn.execute("UPDATE entries SET label = NULL WHERE kind = 'prompt'")
+            conn.execute("UPDATE sources SET signature = replace(signature, '@' || ?, '')", (importers.IMPORTER_VERSION,))
+        self.assertEqual(len(phone()), 13)
+        self.assertEqual(self.sync(recent_days=64)["files_read"], 2)
+        self.assertEqual(phone(), typed)
+        self.assertEqual(self.sync(recent_days=64)["files_read"], 0)
+
     def test_phone_time_follows_thread_assignments_and_range_edges(self):
         write_rows(self.claude / "app" / "s1.jsonl", [
             dict(prompt("11:59:00"), cwd="/work/app", uuid="u1"), reply("12:00:00", "a")])

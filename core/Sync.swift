@@ -4,7 +4,7 @@ import Foundation
 enum Sync {
     /// Raise when an importer change should apply to history already imported: the next full sync reads
     /// every log again, once. Keep equal to IMPORTER_VERSION in tracker/importers.py.
-    static let importerVersion = 4
+    static let importerVersion = 5
 
     static let providers = ["codex", "claude", "opencode", "amp", "droid", "codebuff", "cline", "hermes", "pi", "openclaw",
                             "goose", "kilo", "kimi", "qwen", "copilot", "gemini", "antigravity", "grok", "zcode", "dsh"]
@@ -73,7 +73,8 @@ enum Sync {
         try db.beginImmediate()
         let upgrade = (Int(try Store.setting(db, "importer_version", "1")) ?? 1) < importerVersion
             && provider == "all" && recentDays == nil
-        // A rescan reads every file again, to apply importer improvements to history already imported.
+        // A rescan reads every file again, to apply importer improvements to history already imported. The app only
+        // syncs recent days, so each file also remembers the importer version that read it and is read again after a change.
         let everything = rescan || upgrade
         var cached: [String: String] = [:]
         if !everything {
@@ -92,7 +93,7 @@ enum Sync {
                         stats.filesOutsideWindow += 1
                         continue
                     }
-                    before = try source.signature(path)
+                    before = try source.signature(path) + "@\(importerVersion)"
                     if before == cached[key] {
                         stats.filesUnchanged += 1
                         continue
@@ -100,7 +101,7 @@ enum Sync {
                     // Foundation hands back decoded logs autoreleased: drain them after each file, or a
                     // command-line sync keeps every log it read alive until it exits.
                     items = try autoreleasepool { try source.read(path, stats) }
-                    if try source.signature(path) != before {
+                    if try source.signature(path) + "@\(importerVersion)" != before {
                         stats.filesDeferred += 1
                         continue
                     }

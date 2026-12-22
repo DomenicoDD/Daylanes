@@ -178,6 +178,7 @@ def codex_entries(records, file_id):
                 if turn_start is None:
                     turn_start = at
                 turn = string(payload.get("turn_id")) or f"at-{turn_start}"
+                automated = automated_turn(payload)
             elif event in ("task_complete", "turn_complete", "turn_aborted"):
                 key = string(payload.get("turn_id")) or turn
                 start = parse_at(payload.get("started_at"))
@@ -197,12 +198,14 @@ def codex_entries(records, file_id):
                     )
                     if real_turn(key):
                         turns[f"{key}:old"] = dict(id=f"codex:{session}:{key}:runtime", remove=True)
-                    # Each turn starts with a message you sent, from this Mac or elsewhere.
+                    # Each turn starts with a message: yours, from this Mac or elsewhere, or an automation's.
                     turns[f"{key}:prompt"] = dict(
                         id=f"codex:turn:{key}:prompt" if real_turn(key) else f"codex:{session}:{key}:prompt",
-                        kind="prompt", at=start, **metadata("codex", session, folder, branch))
+                        kind="prompt", at=start, label=AUTOMATED if automated else None,
+                        **metadata("codex", session, folder, branch))
                 turn = None
                 turn_start = None
+                automated = False
             elif event == "token_count":
                 if isinstance(payload.get("rate_limits"), dict) and at is not None:
                     limits = dict(payload["rate_limits"], observed_at=at)
@@ -284,6 +287,38 @@ def human_prompt(row):
     return isinstance(content, str)
 
 
+AUTOMATED = "automated"  # the label of a prompt nobody typed; it never counts as the person's time
+SYSTEM_REMINDER = re.compile(r"\s*<system-reminder>.*?</system-reminder>", re.DOTALL)
+AUTOMATED_OPENINGS = ("<ci-monitor-event", "<side-sessions-event", "<task-notification", "<scheduled-task",
+                      "<relay ", "<local-command-stdout")
+
+
+def automated_prompt(row):
+    """Whether a schedule, a script or the app itself sent this message, rather than the person."""
+    if (string(row.get("entrypoint")) or "").startswith("sdk-") or row.get("promptSource") == "system":
+        return True
+    origin = string(obj(row.get("origin")).get("kind"))
+    if origin:
+        return origin != "human"
+    # Older logs, and some app events, name no origin: look at how the message opens, after any reminders.
+    content = obj(row.get("message")).get("content")
+    if isinstance(content, list):
+        content = "\n".join(string(part.get("text")) or "" for part in content if isinstance(part, dict))
+    content = content if isinstance(content, str) else ""
+    text = content
+    while (reminder := SYSTEM_REMINDER.match(text)):
+        text = text[reminder.end():]
+    text = text.strip()
+    return text.startswith(AUTOMATED_OPENINGS) or (not text and bool(content.strip()))
+
+
+def automated_turn(payload):
+    """Whether a Codex automation, `codex exec` or another agent started this turn, rather than the person."""
+    attribution = obj(payload.get("turn_attribution"))
+    trigger = string(attribution.get("turn_trigger")) or ""
+    return trigger.startswith("automation") or trigger == "exec" or bool(string(attribution.get("parent_turn_id")))
+
+
 def active_spans(events):
     """Spans the agent was working: from a prompt through its replies and tool calls, until the next
     prompt or a pause longer than IDLE_GAP_MILLIS. events are (at, starts_turn, context) in log order."""
@@ -316,9 +351,11 @@ def claude_entries(records, file_id):
             activity.append((at, typed, None))
             if typed:
                 # When you typed, from this Mac or elsewhere: prompts sent while the Mac is idle count as your time.
+                # Prompts a schedule or a script sent are marked, so they don't.
                 session = string(row.get("sessionId")) or file_id
                 prompts.append(dict(
                     id="claude:prompt:" + (string(row.get("uuid")) or f"{session}:{at}"), kind="prompt", at=at,
+                    label=AUTOMATED if automated_prompt(row) else None,
                     **metadata("claude", session, string(row.get("cwd")), string(row.get("gitBranch")))))
         elif kind == "api-request" and string(row.get("id")):
             request_starts[row["id"]] = at
@@ -619,7 +656,7 @@ def source_signature(source, path):
 
 # Raise when an importer change should apply to history that is already imported: the next sync
 # then reads every log again, once.
-IMPORTER_VERSION = 4
+IMPORTER_VERSION = 5
 
 
 class FileSource:
@@ -684,7 +721,8 @@ def sync(conn, provider="all", codex=None, claude=None, recent_days=None, openco
     conn.execute("BEGIN IMMEDIATE")
     upgrade = int(setting(conn, "importer_version", "1")) < IMPORTER_VERSION and provider == "all" \
         and recent_days is None
-    # A rescan reads every file again, to apply importer improvements to history already imported.
+    # A rescan reads every file again, to apply importer improvements to history already imported. The app only
+    # syncs recent days, so each file also remembers the importer version that read it and is read again after a change.
     rescan = rescan or upgrade
     cached = {} if rescan else {row["path"]: row["signature"] for row in conn.execute("SELECT * FROM sources")}
     for source in file_sources(codex, claude):
@@ -698,12 +736,12 @@ def sync(conn, provider="all", codex=None, claude=None, recent_days=None, openco
                 if stat.st_mtime < modified_since:
                     stats["files_outside_window"] += 1
                     continue
-                before = source_signature(source, path)
+                before = f"{source_signature(source, path)}@{IMPORTER_VERSION}"
                 if before == cached.get(key):
                     stats["files_unchanged"] += 1
                     continue
                 entries = list(source.read(path, stats))
-                if source_signature(source, path) != before:
+                if f"{source_signature(source, path)}@{IMPORTER_VERSION}" != before:
                     stats["files_deferred"] += 1
                     continue
             except (FileNotFoundError, PermissionError):

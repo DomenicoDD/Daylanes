@@ -702,6 +702,8 @@ def entries_for(conn, start, end):
             thread_projects.setdefault(f"{row['provider'] or ''}:{row['session'] or ''}", row["project"])
     located = []
     for prompt in prompts:
+        if prompt["label"] == "automated":  # sent by a schedule or a script, not by the person
+            continue
         thread = thread_projects.get(f"{prompt['provider'] or ''}:{prompt['session']}") if prompt["session"] else None
         if thread or prompt["project"]:
             located.append((prompt["at"], thread or prompt["project"]))
