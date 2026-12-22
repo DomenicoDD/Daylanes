@@ -145,6 +145,9 @@ class AgentTrackingTests(unittest.TestCase):
                     {"type": "event_msg", "timestamp": at(end), "payload": {"type": "task_complete", "turn_id": key}}]
         write_rows(self.codex / "sessions" / "c1.jsonl", [
             {"type": "session_meta", "timestamp": at("09:00:00"), "payload": {"id": "c1", "cwd": "/work/app"}},
+            # A log that starts partway through a turn: nothing says who started it, so it counts as typed.
+            {"type": "event_msg", "timestamp": at("09:30:10"), "payload": {
+                "type": "task_complete", "turn_id": "t0", "started_at": at("09:30:00")}},
             *turn("10:00:00", "10:00:10", "t1", "automation_heartbeat_scheduled"),
             *turn("11:00:00", "11:00:10", "t2", "exec"),
             *turn("12:00:00", "12:00:10", "t3", "composer", "t1"),
@@ -159,15 +162,16 @@ class AgentTrackingTests(unittest.TestCase):
                 return [entry["at"] + 2 * 60000 for entry in store.entries_for(conn, 0, 2 ** 62)
                         if entry.get("time_source") == "phone"]
         typed = [millis(f"{hour}:00:00") for hour in ("06", "07", "08", "13", "14")]
+        typed.insert(3, millis("09:30:00"))
         self.sync()
         self.assertEqual(phone(), typed)
-        self.assertEqual(len(self.entries("prompt")), 13)  # kept, only marked
-        self.assertEqual(len([row for row in self.entries("runtime") if row["provider"] == "codex"]), 5)
+        self.assertEqual(len(self.entries("prompt")), 14)  # kept, only marked
+        self.assertEqual(len([row for row in self.entries("runtime") if row["provider"] == "codex"]), 6)
         # A ledger filled by an earlier version: the app's sync of recent days corrects it once.
         with store.database(self.db) as conn:
             conn.execute("UPDATE entries SET label = NULL WHERE kind = 'prompt'")
             conn.execute("UPDATE sources SET signature = replace(signature, '@' || ?, '')", (importers.IMPORTER_VERSION,))
-        self.assertEqual(len(phone()), 13)
+        self.assertEqual(len(phone()), 14)
         self.assertEqual(self.sync(recent_days=64)["files_read"], 2)
         self.assertEqual(phone(), typed)
         self.assertEqual(self.sync(recent_days=64)["files_read"], 0)

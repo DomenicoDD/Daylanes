@@ -143,6 +143,7 @@ def codex_entries(records, file_id):
     last_totals = None
     limits = None
 
+    automated = False
     for row in records:
         kind = row.get("type")
         payload = obj(row.get("payload"))
