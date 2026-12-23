@@ -27,6 +27,7 @@ enum AgentLogs {
     static func codexEntries(_ records: some Sequence<JSON>, fileID: String) -> [ImportItem] {
         var session = fileID
         var folder: String?, branch: String?, model: String?, turn: String?, turnStart: Int?, tier: String?
+        var automated = false
         var forkedAt: Int?
         var turnOrder: [String] = []
         var turns: [String: ImportItem] = [:]
@@ -84,6 +85,7 @@ enum AgentLogs {
                 } else if event == "task_started" || event == "turn_started" {
                     turnStart = Values.parseAt(payload["started_at"]) ?? at
                     turn = Log.text(payload["turn_id"]) ?? "at-\(stamp(turnStart))"
+                    automated = automatedTurn(payload)
                 } else if event == "task_complete" || event == "turn_complete" || event == "turn_aborted" {
                     let key = Log.text(payload["turn_id"]) ?? turn
                     let start = Values.parseAt(payload["started_at"]) ?? turnStart
@@ -101,15 +103,17 @@ enum AgentLogs {
                         fields["label"] = .text("turn elapsed")
                         setTurn(key, .entry(fields))
                         if realTurn(key) { setTurn(key + ":old", .remove("codex:\(session):\(key):runtime")) }
-                        // Each turn starts with a message you sent, from this Mac or elsewhere.
+                        // Each turn starts with a message: yours, from this Mac or elsewhere, or an automation's.
                         var prompt = Log.metadata("codex", session: session, folder: folder, branch: branch)
                         prompt["id"] = .text(realTurn(key) ? "codex:turn:\(key):prompt" : "codex:\(session):\(key):prompt")
                         prompt["kind"] = .text("prompt")
                         prompt["at"] = .integer(Int64(start))
+                        prompt["label"] = automated ? .text(Self.automated) : .null
                         setTurn(key + ":prompt", .entry(prompt))
                     }
                     turn = nil
                     turnStart = nil
+                    automated = false
                 } else if event == "token_count" {
                     if payload["rate_limits"].pairs != nil, let at {
                         var snapshot = payload["rate_limits"]
@@ -228,6 +232,34 @@ enum AgentLogs {
         return content.stringValue != nil
     }
 
+    /// The label of a prompt nobody typed. It never counts as the person's time.
+    static let automated = "automated"
+    private static let automatedOpenings = ["<ci-monitor-event", "<side-sessions-event", "<task-notification",
+                                            "<scheduled-task", "<relay ", "<local-command-stdout"]
+
+    /// Whether a schedule, a script or the app itself sent this message, rather than the person.
+    static func automatedPrompt(_ row: JSON) -> Bool {
+        if (Log.text(row["entrypoint"]) ?? "").hasPrefix("sdk-") || row["promptSource"] == .string("system") { return true }
+        if let origin = Log.text(Log.obj(row["origin"])["kind"]) { return origin != "human" }
+        // Older logs, and some app events, name no origin: look at how the message opens, after any reminders.
+        let content = Log.obj(row["message"])["content"]
+        let whole = (content.arrayValue.map { parts in
+            parts.map { Log.text(Log.obj($0)["text"]) ?? "" }.joined(separator: "\n")
+        } ?? content.stringValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        var text = whole
+        while text.hasPrefix("<system-reminder>"), let end = text.range(of: "</system-reminder>") {
+            text = String(text[end.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return automatedOpenings.contains { text.hasPrefix($0) } || (text.isEmpty && !whole.isEmpty)
+    }
+
+    /// Whether a Codex automation, `codex exec` or another agent started this turn, rather than the person.
+    static func automatedTurn(_ payload: JSON) -> Bool {
+        let attribution = Log.obj(payload["turn_attribution"])
+        let trigger = Log.text(attribution["turn_trigger"]) ?? ""
+        return trigger.hasPrefix("automation") || trigger == "exec" || Log.text(attribution["parent_turn_id"]) != nil
+    }
+
     struct Activity {
         let at: Int
         let startsTurn: Bool
@@ -293,12 +325,14 @@ enum AgentLogs {
                 activity.append(Activity(at: at, startsTurn: typed, context: nil))
                 if typed {
                     // When you typed, from this Mac or elsewhere: prompts sent while the Mac is idle count as your time.
+                    // Prompts a schedule or a script sent are marked, so they don't.
                     let session = Log.text(row["sessionId"]) ?? fileID
                     var fields = Log.metadata("claude", session: session, folder: Log.text(row["cwd"]),
                                               branch: Log.text(row["gitBranch"]))
                     fields["id"] = .text("claude:prompt:" + (Log.text(row["uuid"]) ?? "\(session):\(at)"))
                     fields["kind"] = .text("prompt")
                     fields["at"] = .integer(Int64(at))
+                    fields["label"] = automatedPrompt(row) ? .text(automated) : .null
                     prompts.append(.entry(fields))
                 }
             } else if kind == "api-request", let id = Log.text(row["id"]) {

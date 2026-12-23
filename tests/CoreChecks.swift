@@ -42,6 +42,7 @@ struct CoreChecks {
         try projectMerge()
         try trackingRuleSaves()
         try timelineTime()
+        try automatedPrompts()
         try ledger()
         try harnessHelpers()
         try network()
@@ -52,6 +53,26 @@ struct CoreChecks {
             exit(1)
         }
         print("Core checks passed")
+    }
+
+    /// Prompts a schedule, a script or the app sent are never the person's time.
+    static func automatedPrompts() throws {
+        func claude(_ text: String) throws -> Bool { AgentLogs.automatedPrompt(try JSON.parse(text)) }
+        func codex(_ text: String) throws -> Bool { AgentLogs.automatedTurn(try JSON.parse(text)) }
+        try check(claude(#"{"entrypoint":"sdk-cli","message":{"content":"Write the Daylanes Diary"}}"#), "a print run is automated")
+        try check(claude(#"{"promptSource":"system","message":{"content":"Hi"}}"#), "a system prompt is automated")
+        try check(claude(#"{"origin":{"kind":"task-notification"},"message":{"content":"Hi"}}"#), "a notification is automated")
+        try check(claude(#"{"message":{"content":"<ci-monitor-event>CI failed"}}"#), "a CI event is automated")
+        try check(claude(#"{"message":{"content":[{"type":"text","text":"<system-reminder>\nA</system-reminder>\n<side-sessions-event>B"}]}}"#), "an event after a reminder is automated")
+        try check(claude(#"{"message":{"content":"<system-reminder>\nA</system-reminder>"}}"#), "a lone reminder is automated")
+        try check(!claude(#"{"entrypoint":"claude-desktop","promptSource":"sdk","origin":{"kind":"human"},"message":{"content":"<system-reminder>A</system-reminder>"}}"#), "a human origin wins")
+        try check(!claude(#"{"message":{"content":"<system-reminder>\nA</system-reminder>\nShip it"}}"#), "typed after a reminder")
+        try check(!claude(#"{"message":{"content":"Ship it"}}"#), "typed, no origin")
+        try check(codex(#"{"turn_attribution":{"turn_trigger":"automation_heartbeat_scheduled"}}"#), "a Codex automation is automated")
+        try check(codex(#"{"turn_attribution":{"turn_trigger":"exec"}}"#), "codex exec is automated")
+        try check(codex(#"{"turn_attribution":{"turn_trigger":"composer","parent_turn_id":"t"}}"#), "a subagent turn is automated")
+        try check(!codex(#"{"turn_attribution":{"turn_trigger":"remote_ios","parent_turn_id":null}}"#), "a prompt from the phone is typed")
+        try check(!codex("{}"), "an older turn is typed")
     }
 
     static func providerUsage() throws {

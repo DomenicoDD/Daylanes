@@ -503,7 +503,7 @@ enum EntryStore {
             if threadProjects[key] == nil, let project = row["project"].string, !project.isEmpty { threadProjects[key] = project }
         }
         var located: [(at: Int, project: String)] = []
-        for prompt in prompts {
+        for prompt in prompts where prompt.label != AgentLogs.automated {
             let thread = prompt.session.nonEmpty.flatMap { threadProjects["\(prompt.provider ?? ""):\($0)"] }
             if let project = thread ?? prompt.project.nonEmpty { located.append((prompt.at, project)) }
         }
