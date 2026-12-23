@@ -90,9 +90,13 @@ and anything after a hyphen is ignored.
 ## Publishing a release
 
 1. Build, notarize and upload both DMGs to R2 (`bin/release arm64`, `bin/release x86_64`).
-2. In the website repository, update the download page links **and** `site/updates/latest.json`
-   in the same PR.
-3. Deploy the site. Running copies (0.4.11 and later) notice the update within an hour, or at their next launch. Older
+2. Add the version to the top of `CHANGELOG.md`, written for the people who use the app.
+3. In the website repository, update the download page links **and** `site/updates/latest.json`
+   in the same PR. Copy `CHANGELOG.md` to `site/pages/changelog.md` and run
+   `python3 site/pages/build.py`, which writes `/changelog` and the notes on `/download`.
+4. Publish the GitHub Release on the commit the installers were built from. `bin/release-notes 0.7.1`
+   prints its text; the tag is `v0.7.1`.
+5. Deploy the site. Running copies (0.4.11 and later) notice the update within an hour, or at their next launch. Older
    copies check every 6 hours.
 
 Publish the feed only after the DMGs are reachable, or the Download button leads to a 404.

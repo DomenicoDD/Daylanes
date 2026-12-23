@@ -29,7 +29,8 @@
   <a href="#key-features">Features</a> ·
   <a href="#works-with-your-agents">Agents</a> ·
   <a href="#open-the-mac-app">Build from source</a> ·
-  <a href="docs/GUIDE.md">Guide</a>
+  <a href="docs/GUIDE.md">Guide</a> ·
+  <a href="CHANGELOG.md">Changelog</a>
 </p>
 
 <p align="center">
@@ -161,6 +162,7 @@ The default build is free to use and requires no checkout or licence key. Both f
 | 🔎 [MCP queries](docs/MCP_QUERIES.md) | Example calls for the local MCP server |
 | 🧩 [Plugin](plugins/daylanes) | Daylanes for Claude Code, Codex and the ChatGPT desktop app |
 | 🌐 [Chrome extension](chrome-integration/README.md) | Label Chrome profiles and tabs for tracking rules |
+| 🗓️ [Changelog](CHANGELOG.md) | What changed in each version |
 | 🤝 [Contributing](CONTRIBUTING.md) | Build, test and send a change |
 | 🛡️ [Security](SECURITY.md) | Report a vulnerability |
 
