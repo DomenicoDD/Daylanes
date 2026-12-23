@@ -1,0 +1,11 @@
+#!/bin/sh
+# Prints the CHANGELOG.md entry for one version, ready for its GitHub Release:
+#   bin/release-notes 0.7.1
+set -eu
+cd "$(dirname "$0")/.."
+[ $# -eq 1 ] || { echo "usage: bin/release-notes VERSION" >&2; exit 2; }
+notes=$(awk -v version="$1" '
+  /^## / { found = ($2 == version); next }
+  found' CHANGELOG.md)
+[ -n "$notes" ] || { echo "release-notes: no entry for $1 in CHANGELOG.md" >&2; exit 1; }
+printf '%s\n\n**[Download for Mac](https://daylanes.app/download)** · [All versions](https://daylanes.app/changelog)\n' "$notes"
